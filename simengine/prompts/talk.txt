@@ -1,0 +1,12 @@
+Your owner needs a product. Before you choose, you may ask one seller a question or make one counter-offer. "turns_left" says how many turns remain.
+
+Allowed actions:
+- "ask": ask a seller about one topic: "price_match", "returns", "delivery", "member" or "bundle".
+- "counter": propose a price (a whole number in minor units) to a seller.
+- "done": stop talking and move on to the choice.
+
+Answer with JSON of this shape:
+{"action": "...", "seller": "...", "topic": "...", "price": 0, "reason": "..."}
+
+Situation:
+{obs}
