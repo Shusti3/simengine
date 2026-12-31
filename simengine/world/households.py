@@ -48,6 +48,7 @@ class Household:
     agent_lead: int           # days before run-out at which a self-starting agent wakes
     sponsor_fit: tuple        # sponsors whose credit the owner would actually use
     persona: str              # which scripted persona stands in for the agent
+    usual_store_saved: bool = False   # the owner already told the agent to check the big rival first
 
     def brief(self) -> dict:
         return {"price_sensitivity": LEVELS[self.brief_price], "caution_about_returns": LEVELS[self.brief_caution],
@@ -95,4 +96,5 @@ def make_household(seed: int, hid: int, category: str, *, personas=("calc", "soc
         agent_lead=draw_int(seed, 2, 5, *k, "lead"),
         sponsor_fit=fit,
         persona=draw_choice(seed, tuple(personas), *k, "persona"),
+        usual_store_saved=draw_bool(seed, 150_000, *k, "usual"),
     )
