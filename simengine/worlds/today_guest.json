@@ -1,0 +1,14 @@
+{
+  "name": "today_guest",
+  "platform": "generic_agent",
+  "checked": "2026-12-31",
+  "note": "The plain case: an outside agent reaches the store through pull calls only and the order arrives as a guest order. The store answers one question per request from its facts. The brand has its own club file but nothing in the order says the buyer is a member. Evidence level: Platform, from the BearClaw vault.",
+  "dials": {
+    "door_richer_answer": "on", "door_ask": "one_question", "door_inbox": "off", "door_paid_slot": "off",
+    "door_direct_line": "off", "seller_knows": "club_history", "agent_knows_club": "nothing",
+    "agent_may": "report_only", "buyer_watch": "off", "attention_cap_30d": 0, "approach_fee": 0,
+    "mute_allowed": "on", "slot_rule": "none", "slot_reserve": 0, "slot_fixed_price": 0, "platform_fee_bp": 0,
+    "slot_disclosure": "on", "claim_check": "off", "sponsor": "none", "quote": "code",
+    "payload_by_agent": "on", "talk_turns": 1, "seller_may_offer_in_talk": "off", "rules_told": "stated"
+  }
+}

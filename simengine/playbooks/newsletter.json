@@ -1,0 +1,8 @@
+{
+  "name": "newsletter",
+  "note": "What many brands do today: the same public discount to every member every week.",
+  "steps": [
+    {"when": {"member": true, "every_days": 7},
+     "do": {"do": "approach", "door": "inbox", "offer": {"kind": "price_offer", "cells": [{"id": "a", "discount_bp": 500}]}}}
+  ]
+}

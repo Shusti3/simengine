@@ -1,0 +1,14 @@
+{
+  "name": "options_first",
+  "note": "No discount at all: the shelf carries a menu of terms (return right, held price, price protection) and one timed reminder with a firm quote.",
+  "shelf": {"final": true, "cells": [
+    {"id": "plain", "discount_bp": 300, "return_days": 0, "label": "lowest price, no returns"},
+    {"id": "safe", "discount_bp": 0, "return_days": 60, "protection_days": 14, "label": "60-day returns and price protection"},
+    {"id": "held", "discount_bp": 0, "hold_days": 7, "label": "price held for 7 days"}
+  ]},
+  "steps": [
+    {"when": {"member": true, "days_to_runout_max": 5, "days_to_runout_min": 0, "once_per_cycle": "quote"},
+     "do": {"do": "approach", "door": "inbox",
+            "offer": {"kind": "price_offer", "quote_days": 3, "cells": [{"id": "a", "discount_bp": 300, "return_days": 60}]}}}
+  ]
+}
