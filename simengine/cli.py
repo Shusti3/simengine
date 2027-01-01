@@ -277,6 +277,56 @@ def cmd_surrogate(args) -> int:
     return 0
 
 
+def cmd_evolve(args) -> int:
+    """Search for a playbook, score the finalists on members the search never saw, and save the best."""
+    from .actors.seller import load_playbook
+    from .evolve import SEED_PLAYBOOK, Arena, ModelProposer, search
+    from .llm import make_client
+    from .llm.backend import SpendCapReached
+    from .money import fmt
+    from .runner import make_backend
+    from .world import make_household, make_market
+    backend, personas, _ = make_backend(args.agent, store=args.store, cap_dollars=args.cap, offline=args.offline,
+                                        **_client_kw(args))
+    world = load_world(args.world)
+    mks = [make_market(args.seed, args.category, m) for m in range(3)]
+    pop = [(make_household(args.seed, i, args.category, personas=personas, sponsors=mks[i % 3].sponsors),
+            mks[i % 3]) for i in range(2 * args.n)]
+    train = Arena(pop[:args.n], world, backend, args.seed, args.horizon, mute_cost=args.mute_cost)
+    held = Arena(pop[args.n:], world, backend, args.seed, args.horizon, mute_cost=args.mute_cost)
+    starts = [SEED_PLAYBOOK] + [load_playbook(name).data for name in args.start]
+    proposer = None
+    if args.proposer:
+        if args.proposer_cap is None:
+            raise SystemExit("a language model as proposer needs --proposer-cap DOLLARS")
+        proposer = ModelProposer(make_client(args.proposer), cap_nano=int(args.proposer_cap * 1_000_000_000),
+                                 seed=args.seed)
+    try:
+        res = search(train, generations=args.generations, children=args.children, starts=starts, seed=args.seed,
+                     proposer=proposer,
+                     on_generation=lambda h: print(f"generation {h[0]}: best score {fmt(int(h[1]))}, "
+                                                   f"{h[2]} styles, {h[3]} playbooks run"))
+    except SpendCapReached as e:
+        print(f"STOPPED: {e}", file=sys.stderr)
+        return 2
+    print(f"\n{'style':44} {'score':>8} {'added profit':>13} {'muted per 100':>14}")
+    for cell, sc in sorted(res.archive.items(), key=lambda x: -x[1].fitness):
+        print(f"{cell[0] + ', ' + cell[1]:44} {fmt(int(sc.fitness)):>8} {fmt(int(sc.gain)):>13} {100 * sc.muted:>14.1f}")
+    unseen = held.score(res.best.playbook)
+    print(f"\nthe best playbook on {args.n} members the search never saw: score {fmt(int(unseen.fitness))}, "
+          f"added profit per member {fmt(int(unseen.gain))} (95% interval {fmt(int(unseen.low))} to "
+          f"{fmt(int(unseen.high))}); on the training members its score was {fmt(int(res.best.fitness))}")
+    if proposer is not None:
+        print("the model as proposer:", proposer.stats)
+    if res.rejected:
+        print(f"{len(res.rejected)} proposals failed validation and were never run; first reason: {res.rejected[0][1]}")
+    best = dict(res.best.playbook, name=args.name, note=f"found by a search in {world.name}; last change: {res.best.note}")
+    with open(args.out, "w", encoding="utf-8") as fh:
+        json.dump(best, fh, indent=1, sort_keys=True)
+    print(f"wrote {args.out}. See one member's life under it:  python -m simengine life --playbook {args.out}")
+    return 0
+
+
 def cmd_docs(args) -> int:
     from .docgen import write
     print("wrote", write(args.out))
@@ -337,6 +387,19 @@ def main(argv=None) -> int:
     p.add_argument("--playbook", default="club_proactive_v1")
     p.add_argument("--out", default="student.json")
     p.set_defaults(fn=cmd_surrogate)
+    p = sub.add_parser("evolve", help="search for a playbook against the twins; writes the best one as a file")
+    _agent_args(p)
+    p.set_defaults(n=150)
+    p.add_argument("--world", default="today_gemini")
+    p.add_argument("--generations", type=int, default=6)
+    p.add_argument("--children", type=int, default=6, help="playbooks proposed per generation")
+    p.add_argument("--start", action="append", default=[], help="a playbook to start from (name or file); repeatable")
+    p.add_argument("--mute-cost", type=int, default=400, help="charge per muted member, minor units")
+    p.add_argument("--proposer", help="provider:model that writes the proposals (default: seeded changes)")
+    p.add_argument("--proposer-cap", type=float, help="spend cap in dollars for the proposing model")
+    p.add_argument("--name", default="found")
+    p.add_argument("--out", default="found_playbook.json")
+    p.set_defaults(fn=cmd_evolve)
     p = sub.add_parser("docs", help="rewrite docs/REFERENCE.md from the code")
     p.add_argument("--out", default=os.path.join("docs", "REFERENCE.md"))
     p.set_defaults(fn=cmd_docs)

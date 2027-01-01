@@ -114,7 +114,7 @@ A playbook is the seller's policy over time, as a file in `simengine/playbooks/`
 
 ## Experiments
 
-26 experiments. Run one with `python -m simengine run <key>` (a prefix such as `E1` is enough), or all of them with `run all`.
+27 experiments. Run one with `python -m simengine run <key>` (a prefix such as `E1` is enough), or all of them with `run all`.
 
 ### One decision
 
@@ -165,6 +165,7 @@ A playbook is the seller's policy over time, as a file in `simengine/playbooks/`
 | `M1_whom` | Whom to approach, learned from the twins | Every member has a twin, so the effect of a playbook on each single member is known. Where is that effect large, where is it zero, and how much does a short rule earn when it may use only what a seller really knows? |
 | `M2_holdout` | What a brand's own holdout test can prove | A real brand has no twins. It keeps a random holdout group and compares means. Is that estimate right on average, does its interval hold, and how many members does the brand need before the added profit shows? |
 | `S1_surrogate` | A cheap student, kept honest by a few real answers | A real model is paid per decision. Can a small model trained on its recorded answers stand in for it, and can many cheap runs plus a few real ones give a number with an interval that still holds? |
+| `V1_evolve` | Playbooks written by a search | Can the engine invent a playbook on its own: propose changes, score each candidate against the twins, keep the best of each style? And does what it finds still win on members it never saw? |
 
 ### Rivals
 
