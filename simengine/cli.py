@@ -48,7 +48,8 @@ def _print_tables(d: dict) -> None:
 def _agent_args(p):
     p.add_argument("--agent", default="scripted",
                    help="scripted | stand-in | provider:model[,provider:model...] (anthropic, openrouter, openai, xai) "
-                        "| calibrated:<posterior file> | surrogate:<student file>")
+                        "| calibrated:<posterior file> | surrogate:<student file> "
+                        "| sandbox:<any of these>[@K] | sandbox-tools:<provider:model>")
     p.add_argument("--n", type=int, default=600, help="households per arm (one-decision experiments scale from it)")
     p.add_argument("--seed", type=int, default=20270101)
     p.add_argument("--category", default="whey_protein")
@@ -327,6 +328,55 @@ def cmd_evolve(args) -> int:
     return 0
 
 
+def cmd_sandbox(args) -> int:
+    """Show one decision of a member's life as a sandbox session, or serve it over local HTTP."""
+    from .actors.seller import Silent, load_playbook
+    from .driver import ScriptedBackend
+    from .engine import RunSpec, relationship
+    from .sandbox import Browser, Session, first_message
+    from .sandbox.http import serve
+    from .world import make_household, make_market
+    mk = make_market(args.seed, args.category, 0)
+    hh = make_household(args.seed, args.hid, args.category, sponsors=mk.sponsors)
+    policy = load_playbook(args.playbook) if args.playbook != "silent" else Silent()
+    gen = relationship(RunSpec(hh, mk, load_world(args.world), policy, args.seed, args.horizon))
+    scripted, decision = ScriptedBackend(), None
+    try:
+        d = next(gen)
+        while d.kind != args.kind:
+            d = gen.send(scripted.decide([d])[0])
+        decision = d
+    except StopIteration:
+        pass
+    if decision is None:
+        print(f"household {args.hid} meets no \"{args.kind}\" decision in {args.horizon} days of {args.world} "
+              f"under the playbook {args.playbook}; try another --hid", file=sys.stderr)
+        return 1
+    session = Session(decision, args.page_size)
+    print(f"Household {args.hid}, day {decision.day}, a \"{args.kind}\" decision in {args.world}.\n")
+    print(first_message(session))
+    print("\nTools: " + ", ".join(t.name + ("*" if t.ends else "") for t in session.tools)
+          + "\n(* ends the turn)\n")
+    if args.serve:
+        server, url = serve(session, port=args.port)
+        print(f"Serving this one session at {url}  (local machine only; Ctrl-C to stop)")
+        print(f"  start with: GET {url}/briefing")
+        try:
+            import time
+            while not session.done:
+                time.sleep(0.2)
+        except KeyboardInterrupt:
+            pass
+        server.shutdown()
+    else:
+        Browser(scripted, args.open_first).run([session])
+        print("What a scripted agent does here (a demonstration of the tools, not a finding):")
+    for name, a, ok in session.trace:
+        print(f"  {name}({json.dumps(a, sort_keys=True)})" + ("" if ok else "   -> refused"))
+    print("\nThe move the engine receives:", session.result().to_dict())
+    return 0
+
+
 def cmd_docs(args) -> int:
     from .docgen import write
     print("wrote", write(args.out))
@@ -400,6 +450,19 @@ def main(argv=None) -> int:
     p.add_argument("--name", default="found")
     p.add_argument("--out", default="found_playbook.json")
     p.set_defaults(fn=cmd_evolve)
+    p = sub.add_parser("sandbox", help="one decision as a mock store or inbox: show it, or serve it over HTTP")
+    p.add_argument("--world", default="today_gemini")
+    p.add_argument("--hid", type=int, default=3)
+    p.add_argument("--kind", default="pick", choices=["pick", "talk", "gatekeep"])
+    p.add_argument("--playbook", default="club_proactive_v1", help="a playbook name, or silent")
+    p.add_argument("--page-size", type=int, default=None, help="products per page of the catalog search")
+    p.add_argument("--open-first", type=int, default=None, help="the demonstration agent opens only the first K")
+    p.add_argument("--serve", action="store_true", help="serve the session on 127.0.0.1 until the turn ends")
+    p.add_argument("--port", type=int, default=8808)
+    p.add_argument("--seed", type=int, default=20270101)
+    p.add_argument("--category", default="whey_protein")
+    p.add_argument("--horizon", type=int, default=180)
+    p.set_defaults(fn=cmd_sandbox)
     p = sub.add_parser("docs", help="rewrite docs/REFERENCE.md from the code")
     p.add_argument("--out", default=os.path.join("docs", "REFERENCE.md"))
     p.set_defaults(fn=cmd_docs)

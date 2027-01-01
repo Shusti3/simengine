@@ -114,7 +114,7 @@ A playbook is the seller's policy over time, as a file in `simengine/playbooks/`
 
 ## Experiments
 
-29 experiments. Run one with `python -m simengine run <key>` (a prefix such as `E1` is enough), or all of them with `run all`.
+30 experiments. Run one with `python -m simengine run <key>` (a prefix such as `E1` is enough), or all of them with `run all`.
 
 ### One decision
 
@@ -178,6 +178,7 @@ A playbook is the seller's policy over time, as a file in `simengine/playbooks/`
 
 | Key | Title | The question it answers |
 |---|---|---|
+| `B1_sandbox` | The same agents behind a store they have to use | Every other experiment hands the agent the whole table. A deployed agent searches, opens some products and checks out. How much of what our playbook adds depends on how far the agent looks, and does the engine still give the same answer when the agent goes through tools and opens everything? |
 
 ### Engine checks
 
