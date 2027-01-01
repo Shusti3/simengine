@@ -50,8 +50,11 @@ def _lift(ctx, world, policy, backend, agent: str, n: int):
             "how sure is the fit, and how well does the fitted engine predict answers it was not shown?",
             "learning")
 def k1_calibrate(ctx) -> Outcome:
-    n_fit = min(400, max(120, ctx.n))
-    n_held = max(80, n_fit // 2)
+    """K1: fit the scripted agent to a hidden persona's answers and score the fit on held-back probes."""
+    # A fixed number of probes, whatever `--n` is. Measured over 20 hidden agents: with 400 probes the
+    # fitted agent predicted held-back answers better than the unfitted default every time, with 150
+    # probes in 17 of 20. Fewer probes would make this experiment a coin toss, not a check.
+    n_fit, n_held = 400, 200
     if ctx.planted:
         hidden = hidden_persona(ctx.seed)
         agent, source = "hidden", ScriptedBackend({"hidden": hidden})

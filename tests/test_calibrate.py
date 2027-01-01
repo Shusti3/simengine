@@ -105,7 +105,21 @@ class Fit(unittest.TestCase):
         noise = self.post.point[[f[0] for f in self.post.fields].index("noise_bp")]
         self.assertAlmostEqual(noise, 200, delta=50)
         self.assertEqual(self.post.probes, 300)
-        self.assertEqual(len(self.post.particles), 40)
+        self.assertEqual(len(self.post.particles), 400)
+
+    def test_the_95_percent_range_holds_the_truth_about_as_often_as_it_says(self):
+        # Five hidden agents the fitter never sees, ten weights each. A range that is too narrow is the
+        # usual way such a fit lies: with slopes left over from the search it held the truth 8 times in 10.
+        inside = total = 0
+        for seed in (1, 2, 3, 4, 5):
+            hidden = hidden_persona(seed)
+            probes = answer(design(120, agent="hidden", seed=seed), ScriptedBackend({"hidden": hidden}))
+            post = fit(probes, seed=seed, agent="hidden")
+            for i, f in enumerate(post.fields):
+                lo, hi = post.interval(i)
+                inside += lo <= getattr(hidden, f[0]) <= hi
+                total += 1
+        self.assertGreaterEqual(inside, 44, f"{inside} of {total}")
 
     def test_the_fit_is_repeatable(self):
         again = fit(self.probes, seed=3, agent="hidden")

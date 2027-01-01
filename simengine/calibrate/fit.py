@@ -191,6 +191,11 @@ def _simulated(persona, probes, alts, reps: int, seed: int):
 
 @dataclass
 class Posterior:
+    """The result of a fit: a cloud of plausible weight vectors for the scripted agent, with their weights.
+
+    `point` is the single best fit; the cloud around it carries the uncertainty that the observed answers
+    leave. Saved as JSON and loaded by the `calibrated:<file>` agent.
+    """
     fields: tuple                 # ((name, low, high, auxiliary feature), ...)
     particles: list               # weight vectors
     weights: list                 # normalised
@@ -201,6 +206,7 @@ class Posterior:
     gap: float = 0.0              # how far the summaries still were apart when the search stopped
 
     def mean(self) -> list:
+        """The weighted mean of the cloud, one value per fitted weight."""
         return [sum(w * p[i] for w, p in zip(self.weights, self.particles)) for i in range(len(self.fields))]
 
     def interval(self, i: int, mass: float = 0.95):
@@ -219,9 +225,11 @@ class Posterior:
         return lo, hi
 
     def effective_particles(self) -> float:
+        """How many equally weighted vectors the cloud is worth (low means a few dominate)."""
         return 1.0 / sum(w * w for w in self.weights)
 
     def persona(self, theta=None, name: str = "fitted") -> Persona:
+        """A scripted persona with the fitted weights (`theta`, or the point fit) on top of the base persona."""
         theta = theta if theta is not None else (self.point or self.mean())
         return persona_from(theta, self.fields, PERSONAS[self.base], name)
 
@@ -235,6 +243,7 @@ class Posterior:
         return out
 
     def to_dict(self) -> dict:
+        """Plain data for the JSON file (format `simengine-posterior-1`)."""
         return {"format": "simengine-posterior-1", "fields": [list(f) for f in self.fields],
                 "particles": [[round(v, 3) for v in p] for p in self.particles],
                 "weights": [round(w, 9) for w in self.weights], "base": self.base, "agent": self.agent,
@@ -242,6 +251,7 @@ class Posterior:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Posterior":
+        """Rebuild from `to_dict` data. Raises ValueError on another format."""
         if data.get("format") != "simengine-posterior-1":
             raise ValueError("not a posterior file")
         w = data["weights"]
@@ -251,16 +261,18 @@ class Posterior:
                    tuple(data.get("point", ())), data.get("gap", 0.0))
 
     def save(self, path: str) -> None:
+        """Write the posterior to `path` as JSON."""
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(self.to_dict(), fh, indent=1, sort_keys=True)
 
     @classmethod
     def load(cls, path: str) -> "Posterior":
+        """Read a posterior file written by `save`."""
         with open(path, encoding="utf-8") as fh:
             return cls.from_dict(json.load(fh))
 
 
-def fit(probes, *, fields=FIELDS, base: str = "calc", iters: int = 7, reps: int = 3, cloud: int = 40,
+def fit(probes, *, fields=FIELDS, base: str = "calc", iters: int = 7, reps: int = 3, cloud: int = 400,
         seed: int = 1, agent: str = "") -> Posterior:
     """Fit the listed weights to answered pick probes. Returns a cloud of plausible weight vectors."""
     probes = [p for p in probes if p.move is not None and p.decision.kind == "pick"]
@@ -310,6 +322,26 @@ def fit(probes, *, fields=FIELDS, base: str = "calc", iters: int = 7, reps: int 
         if gap < best[0]:
             best = (gap, x)
     gap, x = best
+
+    # The slopes so far are leftovers of a few secant steps, and the width of the cloud rests on them.
+    # So each is measured again at the solution: a central difference per weight, with the same draws
+    # on both sides, so that only the weight moves. One more step with the measured slopes then closes
+    # most of what the search left open.
+    s = summary_at(x)
+    for i in range(k):
+        h = 0.1 * x[i] if is_noise[i] else 0.15
+        up, down = list(x), list(x)
+        up[i], down[i] = x[i] + h, x[i] - h
+        up, down = to_x(to_theta(up)), to_x(to_theta(down))         # stay inside the fences
+        if up[i] - down[i] > 1e-9:
+            d = (summary_at(up)[i] - summary_at(down)[i]) / (up[i] - down[i])
+            if d > 0.05:
+                slope[i] = min(8.0, max(0.1, d))
+    new = to_x(to_theta([xi + (t - si) / sl for xi, t, si, sl in zip(x, target, s, slope)]))
+    s_new = summary_at(new)
+    gap_new = max(abs(a - b) for a, b in zip(target, s_new))
+    if gap_new < gap:
+        gap, x = gap_new, new
 
     # The cloud: the real-data summary is itself an estimate. Draw other summaries it could have been
     # (its sampling spread, widened for the noise of simulating only `reps` replays) and map each to
