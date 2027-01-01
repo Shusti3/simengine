@@ -114,7 +114,7 @@ A playbook is the seller's policy over time, as a file in `simengine/playbooks/`
 
 ## Experiments
 
-27 experiments. Run one with `python -m simengine run <key>` (a prefix such as `E1` is enough), or all of them with `run all`.
+29 experiments. Run one with `python -m simengine run <key>` (a prefix such as `E1` is enough), or all of them with `run all`.
 
 ### One decision
 
@@ -171,6 +171,8 @@ A playbook is the seller's policy over time, as a file in `simengine/playbooks/`
 
 | Key | Title | The question it answers |
 |---|---|---|
+| `G1_rivals` | When the rivals reach out too | Our playbook was measured against rivals that only hold a price list. What is left of its advantage when the biggest rival writes to its own members too, and where does the game settle: does everyone end up writing, and does the agent mute everyone? |
+| `G2_arms_race` | An arms race of playbooks | If the rival looks for its best playbook against ours, and we then look for ours against theirs, where does that lead after a few turns: how much of our advantage is left, and how many more messages does a member get? |
 
 ### Sandbox
 

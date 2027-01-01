@@ -6,6 +6,11 @@ agent or owner muted the brand, less a charge when it leaves more owners with
 a purchase they regret than silence does. Profit alone would reward a playbook
 that burns the relationship inside the simulated months.
 
+The same search can be run for a rival (`Arena.side`): then the score is the
+profit the playbook adds to that rival against the run in which it stays
+silent, with our policy and every other rival held fixed. That is what one
+step of best response needs, see `simengine/game.py`.
+
 The archive is a grid in the style of MAP-Elites (Mouret and Clune 2015): one
 best playbook per combination of "how often it writes" and "how much discount
 it gives". A search that keeps only the single best playbook converges on one
@@ -70,33 +75,65 @@ class Arena:
     mute_cost: int = 400         # charged per muted member, minor units
     regret_cost: int = 3000      # charged per regretted purchase beyond ordinary disappointment
     regret_slack: float = 0.02   # regret rate allowed above the households' ordinary rate
+    rivals: dict = None          # {rival id: Policy}: what the rivals do while this side searches
+    side: str = "ours"           # "ours", or a rival's id: whose playbook the search looks for
+    ours: object = None          # our policy, held fixed, when the search is for a rival
+    ran: int = 0                 # decisions made in every run of this arena so far, the twins included
     _twins: list = field(default=None, repr=False)
 
+    def _run(self, policy, rivals, tag):
+        res = run_many([RunSpec(hh, mk, self.world, policy, self.seed, self.horizon, "s0", tag,
+                                rivals=rivals or None) for hh, mk in self.pop], self.backend)
+        self.ran += sum(r.counts["decisions"] for r in res)
+        return res
+
+    def _counts(self, r) -> dict:
+        """The searching side's own counters in one result, under the names our brand uses."""
+        if self.side == "ours":
+            return r.counts
+        c = r.rivals[self.side]
+        return dict(c, sales_ours=c["sales"])
+
     def twins(self):
+        """The same members when the searching side stays silent and everyone else acts as given."""
         if self._twins is None:
-            self._twins = run_many([RunSpec(hh, mk, self.world, Silent(), self.seed, self.horizon, "s0", "twin")
-                                    for hh, mk in self.pop], self.backend)
+            if self.side == "ours":
+                self._twins = self._run(Silent(), self.rivals, "twin")
+            else:
+                others = {k: v for k, v in (self.rivals or {}).items() if k != self.side}
+                self._twins = self._run(self.ours or Silent(), others, "twin")
         return self._twins
+
+    def _play(self, data: dict):
+        policy = Playbook(dict(data, name=data.get("name", "candidate")))
+        if self.side == "ours":
+            return self._run(policy, self.rivals, "evolve")
+        return self._run(self.ours or Silent(), dict(self.rivals or {}, **{self.side: policy}), "evolve")
+
+    def gains(self, data: dict) -> list:
+        """Added profit of the searching side, member by member, against its twins. For paired comparisons
+        of two playbooks on the same members."""
+        tw = self.twins()
+        return [self._counts(r)["profit"] - self._counts(t)["profit"] for r, t in zip(self._play(data), tw)]
 
     def score(self, data: dict, note: str = "", generation: int = 0) -> Scored:
         tw = self.twins()
-        policy = Playbook(dict(data, name=data.get("name", "candidate")))
-        res = run_many([RunSpec(hh, mk, self.world, policy, self.seed, self.horizon, "s0", "evolve")
-                        for hh, mk in self.pop], self.backend)
+        res = self._play(data)
         n = len(res)
-        gain, lo, hi, _ = mean_ci([r.profit - t.profit for r, t in zip(res, tw)])
-        muted = sum(1 for r in res if r.counts["muted"] or r.counts["muted_by_owner"]) / n
+        mine = [self._counts(r) for r in res]
+        gain, lo, hi, _ = mean_ci([c["profit"] - self._counts(t)["profit"] for c, t in zip(mine, tw)])
+        muted = sum(1 for c in mine if c["muted"] or c["muted_by_owner"]) / n
         # Owner-fit guard. Some purchases disappoint whatever the seller does (the household's own rate,
         # which only a simulation knows). What the guard charges is regret beyond that: an offer that
         # sells the owner something the owner did not want, such as a variant the seller chose.
-        bad = sum(r.counts["returns"] + r.counts["bad_orders"] for r in res)
-        sold = sum(r.counts["sales_ours"] + r.counts["returns"] for r in res)
+        bad = sum(c["returns"] + c["bad_orders"] for c in mine)
+        sold = sum(c["sales_ours"] + c["returns"] for c in mine)
         ordinary = sum(hh.disappoint_ppm for hh, _ in self.pop) / n / 1_000_000
         regret = max(0.0, bad / sold - ordinary - self.regret_slack) * sold / n if sold else 0.0
-        revenue = sum(r.counts["revenue"] for r in res)
-        given = sum(r.counts["discount_given"] for r in res)
+        revenue = sum(c["revenue"] for c in mine)
+        given = sum(c["discount_given"] for c in mine)
         fitness = gain - self.mute_cost * muted - self.regret_cost * regret
-        return Scored(data, note, generation, gain, lo, hi, sum(r.counts["approaches"] for r in res) / n, muted,
+        return Scored(data, note, generation, gain, lo, hi, sum(c["approaches"] for c in mine) / n, muted,
                       regret, given / max(1, revenue + given), fitness, sum(r.counts["decisions"] for r in res))
 
 

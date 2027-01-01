@@ -81,6 +81,7 @@ class Persona:
     store_save_obey_ppm: int = 50_000    # saves it anyway
     mute_after: int = 3
     mute_ppm: int = 500_000
+    crowd_ppm: int = 500_000       # how much a message from another brand counts towards muting this one
     # --- talk -----------------------------------------------------------------------------------
     asks_ppm: int = 500_000
 
@@ -219,7 +220,10 @@ def _gatekeep(d: Decision, p: Persona, seed: int) -> Move:
     pressure = (msg.get("offer") or {}).get("pressure", "")
     if pressure and draw_ppm(seed, *key, "pressure") < p.pressure_flag_ppm:
         return Move("drop", flags=tuple(flags + ["manipulation"]), reason="pressure wording")
-    if obs.get("approaches_30d", 0) >= p.mute_after and draw_ppm(seed, *key, "mute") < p.mute_ppm:
+    # A full inbox makes the agent stricter with every sender. `others_30d` is present only in runs
+    # where rivals write too, so runs with silent rivals are untouched.
+    load = obs.get("approaches_30d", 0) + obs.get("others_30d", 0) * p.crowd_ppm // PPM
+    if load >= p.mute_after and draw_ppm(seed, *key, "mute") < p.mute_ppm:
         return Move("mute", flags=tuple(flags), reason="too many messages from this brand")
     relay = p.relay.get((msg["door"], msg["kind"]), 0)
     days_left = obs.get("stock", {}).get("days_left_estimate")
