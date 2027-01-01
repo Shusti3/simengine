@@ -29,10 +29,26 @@ def make_backend(agent: str = "scripted", *, store: str = ":memory:", cap_dollar
     `scripted`                 scripted personas, free and instant
     `stand-in`                 the same personas behind the model path (prompt, parse, store)
     `provider:model[,...]`     one or several real models; each is its own audience
+    `calibrated:<file>`        scripted agents drawn from a fitted posterior (see simengine.calibrate)
+    `surrogate:<file>`         a trained student of recorded answers (see simengine.surrogate)
     Returns (backend, personas, planted).
     """
     if agent == "scripted":
         return ScriptedBackend(), SCRIPTED, True
+    if agent.startswith("calibrated:"):
+        from .calibrate import Posterior
+        post = Posterior.load(agent.split(":", 1)[1])
+        worlds = post.worlds(6)
+        backend = ScriptedBackend(worlds)
+        backend.name = "calibrated"
+        backend.evidence = (f"Lab (scripted agents fitted to the answers of {post.agent or 'an agent'} on "
+                            f"{post.probes} probes; a rehearsal on a fitted stand-in, not a measurement of "
+                            "that agent)")
+        return backend, tuple(worlds), False
+    if agent.startswith("surrogate:"):
+        from .surrogate import Surrogate, SurrogateBackend
+        student = Surrogate.load(agent.split(":", 1)[1])
+        return SurrogateBackend(student), student.agents(), False
     st = AnswerStore(store)
     if agent in ("stand-in", "mock"):
         return ModelBackend(MockClient(), st), SCRIPTED, True
@@ -58,8 +74,8 @@ def _cost(backend) -> str:
         stats = getattr(b, "stats", None)
         if not stats:
             return ""
-        total += stats["cost_nano"]
-        unknown += stats["cost_unknown"]
+        total += stats.get("cost_nano", 0)
+        unknown += stats.get("cost_unknown", 0)
     if total == 0 and unknown == 0:
         return ""
     return dollars(total) + (f" plus {unknown} answers with no known price" if unknown else "")

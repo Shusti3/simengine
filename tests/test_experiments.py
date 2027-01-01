@@ -21,7 +21,7 @@ REST = sorted(k for k, e in REGISTRY.items() if e["group"] != "one decision")
 
 class Experiments(unittest.TestCase):
     def test_the_registry_is_complete(self):
-        self.assertEqual(len(REGISTRY), 25)
+        self.assertEqual(len(REGISTRY), 26)
         for e in REGISTRY.values():
             self.assertIn(e["group"], GROUPS)
             self.assertTrue(e["title"] and e["question"])

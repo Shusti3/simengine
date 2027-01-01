@@ -47,7 +47,8 @@ def _print_tables(d: dict) -> None:
 
 def _agent_args(p):
     p.add_argument("--agent", default="scripted",
-                   help="scripted | stand-in | provider:model[,provider:model...] (anthropic, openrouter, openai, xai)")
+                   help="scripted | stand-in | provider:model[,provider:model...] (anthropic, openrouter, openai, xai) "
+                        "| calibrated:<posterior file> | surrogate:<student file>")
     p.add_argument("--n", type=int, default=600, help="households per arm (one-decision experiments scale from it)")
     p.add_argument("--seed", type=int, default=20270101)
     p.add_argument("--category", default="whey_protein")
@@ -198,6 +199,84 @@ def cmd_check_model(args) -> int:
     return 0 if mv.valid else 1
 
 
+def cmd_calibrate(args) -> int:
+    """Fit the scripted agents to answered probes and save the cloud of plausible agents."""
+    from .actors.scripted import PERSONAS
+    from .calibrate import answer, design, fit, load, save, score, usual_answer_score
+    from .llm.backend import SpendCapReached
+    from .runner import make_backend
+    if args.probes_file:
+        probes = [p for p in load(args.probes_file) if p.move is not None]
+        agent = probes[0].decision.persona if probes else ""
+    else:
+        backend, personas, _ = make_backend(args.agent, store=args.store, cap_dollars=args.cap,
+                                            offline=args.offline, **_client_kw(args))
+        agent = personas[0]
+        try:
+            probes = answer(design(args.probes, agent=agent, seed=args.seed, category=args.category), backend)
+        except SpendCapReached as e:
+            print(f"STOPPED: {e}", file=sys.stderr)
+            return 2
+        save(probes, args.out + ".probes.jsonl")
+        print(f"{len(probes)} answered probes written to {args.out}.probes.jsonl")
+    cut = len(probes) * 3 // 4
+    post = fit(probes[:cut], seed=args.seed, agent=agent)
+    post.save(args.out)
+    print(f"\nagent: {agent}   probes fitted: {post.probes}   held back for the score: {len(probes) - cut}")
+    print(f"{'weight':16} {'fitted':>8}  95% range of plausible agents")
+    for i, f in enumerate(post.fields):
+        lo, hi = post.interval(i)
+        print(f"{f[0]:16} {post.point[i]:>8.0f}  {lo:.0f} to {hi:.0f}")
+    held = probes[cut:]
+    if held:
+        rows = (("the fitted agent", score(post.persona(), held)),
+                ("the range of plausible agents", score(list(post.worlds(4, seed=args.seed).values()), held)),
+                ("the default agent, not fitted", score(PERSONAS["calc"], held)),
+                ("always the usual answer", usual_answer_score(held)))
+        print("\naccuracy score on the probes held back (typical chance given to the real answer):")
+        for name, sc in rows:
+            print(f"  {name:32} {100 * sc['typical_chance']:.0f}%   log loss {sc['log_loss']:.3f}")
+    print(f"\nwrote {args.out}. Use it with:  python -m simengine run all --agent calibrated:{args.out}")
+    return 0
+
+
+def cmd_surrogate(args) -> int:
+    """Record an agent on whole lives, train a cheap student on the record and save it."""
+    from .actors.seller import Silent, load_playbook
+    from .driver import run_many
+    from .engine import RunSpec
+    from .llm.backend import SpendCapReached
+    from .runner import make_backend
+    from .surrogate import Surrogate, Tape
+    from .world import make_household, make_market
+    backend, personas, _ = make_backend(args.agent, store=args.store, cap_dollars=args.cap, offline=args.offline,
+                                        **_client_kw(args))
+    world, policy = load_world(args.world), load_playbook(args.playbook)
+    mks = [make_market(args.seed, args.category, m) for m in range(3)]
+    pop = [(make_household(args.seed, 50_000 + i, args.category, personas=personas, sponsors=mks[i % 3].sponsors),
+            mks[i % 3]) for i in range(args.n)]
+    tape = Tape(backend)
+    specs = [RunSpec(hh, mk, world, pol, args.seed, args.horizon) for hh, mk in pop for pol in (policy, Silent())]
+    try:
+        run_many(specs, tape)
+    except SpendCapReached as e:
+        print(f"STOPPED: {e}. Training on the {len(tape.pairs)} answers recorded so far.", file=sys.stderr)
+    train = [(d, m) for d, m in tape.pairs if d.hid % 4 != 0]
+    held = [(d, m) for d, m in tape.pairs if d.hid % 4 == 0]
+    if not train:
+        print("nothing was recorded", file=sys.stderr)
+        return 2
+    student = Surrogate().fit(train, seed=args.seed)
+    student.save(args.out)
+    print(f"{len(tape.pairs):,} recorded answers; trained on {len(train):,}, scored on {len(held):,}")
+    print(f"{'decision':10} {'scored on':>10} {'same answer as the teacher':>27} {'always the usual answer':>24}")
+    for kind, row in sorted(student.fidelity(held).items()):
+        print(f"{kind:10} {row['n']:>10,} {100 * row['agree']:>26.0f}% {100 * row['usual_answer']:>23.0f}%")
+    print(f"\nwrote {args.out}. Use it with:  python -m simengine run all --agent surrogate:{args.out}")
+    print("A number from a student counts only after the correction with real answers (experiment S1).")
+    return 0
+
+
 def cmd_docs(args) -> int:
     from .docgen import write
     print("wrote", write(args.out))
@@ -246,6 +325,18 @@ def main(argv=None) -> int:
     p.add_argument("--price-in", type=float, help="dollars per million input tokens")
     p.add_argument("--price-out", type=float, help="dollars per million output tokens")
     p.set_defaults(fn=cmd_check_model)
+    p = sub.add_parser("calibrate", help="fit the scripted agents to answered probes; writes a posterior file")
+    _agent_args(p)
+    p.add_argument("--probes", type=int, default=300, help="situations to ask the agent")
+    p.add_argument("--probes-file", help="answered probes from elsewhere (JSON lines); nothing is asked")
+    p.add_argument("--out", default="posterior.json")
+    p.set_defaults(fn=cmd_calibrate)
+    p = sub.add_parser("surrogate", help="record an agent on whole lives and train a cheap student of it")
+    _agent_args(p)
+    p.add_argument("--world", default="today_gemini")
+    p.add_argument("--playbook", default="club_proactive_v1")
+    p.add_argument("--out", default="student.json")
+    p.set_defaults(fn=cmd_surrogate)
     p = sub.add_parser("docs", help="rewrite docs/REFERENCE.md from the code")
     p.add_argument("--out", default=os.path.join("docs", "REFERENCE.md"))
     p.set_defaults(fn=cmd_docs)
