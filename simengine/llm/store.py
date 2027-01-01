@@ -1,9 +1,11 @@
 """The answer store: every model answer is kept under the hash of its request.
 
-Asking the same question of the same model with the same sample name returns
-the stored answer and costs nothing. That gives three things: a run can be
-replayed exactly, a run that stopped can resume without paying twice, and a
-fork replays its unchanged prefix for free.
+A request is one decision event: the model, its settings, the prompt text, and
+who met the situation when (household, day, step, sample name). Asking for the
+same event again returns the stored answer and costs nothing. That gives three
+things: a run can be replayed exactly, a run that stopped can resume without
+paying twice, and a fork replays its unchanged past for free. The same prompt
+on another day is another event, so it gets its own answer.
 """
 
 from __future__ import annotations
@@ -86,3 +88,9 @@ class AnswerStore:
 
     def close(self):
         self._db.close()
+
+    def __del__(self):
+        try:
+            self._db.close()
+        except Exception:
+            pass

@@ -175,6 +175,8 @@ def build_report(run: dict) -> str:
              ("prompt version", meta.get("prompt_version")), ("results hash", results_hash(exps))]
     if meta.get("cost"):
         facts.append(("model spend", meta["cost"]))
+    if meta.get("stopped"):
+        facts.append(("stopped early", meta["stopped"]))
     fact_rows = "".join(f"<tr><th>{escape(str(k))}</th><td>{escape(str(v))}</td></tr>" for k, v in facts)
     examples = ""
     if run.get("examples"):

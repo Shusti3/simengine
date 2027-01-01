@@ -55,6 +55,10 @@ def _agent_args(p):
     p.add_argument("--store", default=":memory:", help="sqlite file that keeps model answers (replay and resume)")
     p.add_argument("--cap", type=float, default=None, help="spend cap in dollars; required for real models")
     p.add_argument("--offline", action="store_true", help="answer from the store only; never call a model")
+    p.add_argument("--price-in", type=float, help="dollars per million input tokens, for a model with no listed price")
+    p.add_argument("--price-out", type=float, help="dollars per million output tokens")
+    p.add_argument("--batch", action="store_true", help="Claude only: send as batches (half price, slower)")
+    p.add_argument("--effort", help="Claude only: low, medium, high, xhigh or max (default medium)")
 
 
 def cmd_list(args) -> int:
@@ -75,12 +79,23 @@ def cmd_world(args) -> int:
     return 0
 
 
+def _client_kw(args) -> dict:
+    kw = {}
+    if getattr(args, "price_in", None) is not None and getattr(args, "price_out", None) is not None:
+        kw["price_in"], kw["price_out"] = int(round(args.price_in * 1000)), int(round(args.price_out * 1000))
+    if getattr(args, "batch", False):
+        kw["batch"] = True
+    if getattr(args, "effort", None):
+        kw["effort"] = args.effort
+    return kw
+
+
 def cmd_run(args) -> int:
     from .runner import run_experiments
     keys = _keys(args.experiments)
     run = run_experiments(keys, agent=args.agent, n=args.n, seed=args.seed, category=args.category,
                           horizon=args.horizon, store=args.store, cap_dollars=args.cap, offline=args.offline,
-                          progress=None if args.quiet else _print_tables)
+                          progress=None if args.quiet else _print_tables, **_client_kw(args))
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "results.json"), "w", encoding="utf-8") as fh:
         json.dump(run, fh, indent=1, default=str)
@@ -88,13 +103,18 @@ def cmd_run(args) -> int:
         fh.write(build_report(run))
     checks = [c for e in run["experiments"] for c in (e.get("checks") or [])]
     failed = [c for c in checks if not c["ok"]]
-    print(f"\n{len(keys)} experiments, {sum(e['decisions'] for e in run['experiments']):,} decisions, "
+    print(f"\n{len(run['experiments'])} of {len(keys)} experiments, {sum(e['decisions'] for e in run['experiments']):,} decisions, "
           f"{run['meta']['seconds']} s. Checks: {len(checks) - len(failed)} of {len(checks)} pass. "
           f"Results hash {results_hash(run['experiments'])}.")
     print(f"Evidence level: {run['meta']['evidence']}")
     if run["meta"].get("cost"):
         print(f"Model spend: {run['meta']['cost']}")
     print(f"Report: {os.path.join(args.out, 'report.html')}")
+    if run["meta"].get("stopped"):
+        print("STOPPED EARLY: " + run["meta"]["stopped"], file=sys.stderr)
+        if args.offline:
+            print("In --offline mode this means an answer was not in the store.", file=sys.stderr)
+        return 2
     return 1 if failed and args.strict else 0
 
 
@@ -127,7 +147,9 @@ def cmd_estimate(args) -> int:
 
     print(f"{'experiment':16} {'decisions':>10} {'input tokens':>13} {'cost':>10} {'as a batch':>11}")
     total = [0, 0]
-    price = price_of(args.model.split(":")[-1], args.price_in, args.price_out)
+    price = price_of(args.model.split(":")[-1],
+                     None if args.price_in is None else int(round(args.price_in * 1000)),
+                     None if args.price_out is None else int(round(args.price_out * 1000)))
     for key in _keys(args.experiments):
         Counting.chars = 0
         back = Counting()
@@ -143,15 +165,22 @@ def cmd_estimate(args) -> int:
     print("\nAn estimate: tokens are counted as characters / 4, and each answer as "
           f"{args.out_tokens} output tokens. A model that thinks before it answers costs more.")
     if price is None:
-        print(f"No price is known for {args.model}: pass --price-in and --price-out (nano-dollars per token).")
+        print(f"No price is known for {args.model}: pass --price-in and --price-out (dollars per million tokens).")
     return 0
 
 
 def cmd_life(args) -> int:
     from .actors.seller import load_playbook
+    from .llm.backend import SpendCapReached
     from .runner import life, make_backend
-    backend, _, _ = make_backend(args.agent, store=args.store, cap_dollars=args.cap, offline=args.offline)
-    print(life(args.seed, args.hid, args.category, args.world, load_playbook(args.playbook), backend, args.horizon))
+    backend, personas, _ = make_backend(args.agent, store=args.store, cap_dollars=args.cap, offline=args.offline,
+                                        **_client_kw(args))
+    try:
+        print(life(args.seed, args.hid, args.category, args.world, load_playbook(args.playbook), backend,
+                   args.horizon, personas=personas))
+    except SpendCapReached as e:
+        print(f"STOPPED: {e}", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -161,11 +190,18 @@ def cmd_check_model(args) -> int:
     from .llm import AnswerStore, ModelBackend, make_client
     d = pick([candidate("brand", "Larkmoor", 3325), candidate("rival_big", "Grand Meridian", 3500)],
              category="whey_protein", hid=1, persona="calc", seed=1)
-    backend = ModelBackend(make_client(args.model), AnswerStore(), cap_nano=int(args.cap * 1_000_000_000))
+    backend = ModelBackend(make_client(args.model, **_client_kw(args)), AnswerStore(),
+                           cap_nano=int(args.cap * 1_000_000_000))
     mv = backend.decide([d])[0]
     print("move:", mv.to_dict())
     print("stats:", backend.stats)
     return 0 if mv.valid else 1
+
+
+def cmd_docs(args) -> int:
+    from .docgen import write
+    print("wrote", write(args.out))
+    return 0
 
 
 def main(argv=None) -> int:
@@ -190,8 +226,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("estimate", help="decisions and cost of experiments on a model, without calling it")
     p.add_argument("experiments", nargs="*")
     p.add_argument("--model", default="claude-haiku-5-5")
-    p.add_argument("--price-in", type=int)
-    p.add_argument("--price-out", type=int)
+    p.add_argument("--price-in", type=float, help="dollars per million input tokens")
+    p.add_argument("--price-out", type=float, help="dollars per million output tokens")
     p.add_argument("--out-tokens", type=int, default=150)
     p.add_argument("--n", type=int, default=600)
     p.add_argument("--seed", type=int, default=20270101)
@@ -207,7 +243,12 @@ def main(argv=None) -> int:
     p = sub.add_parser("check-model", help="send one decision to a real model (costs a fraction of a cent)")
     p.add_argument("model", help="provider:model")
     p.add_argument("--cap", type=float, default=0.25)
+    p.add_argument("--price-in", type=float, help="dollars per million input tokens")
+    p.add_argument("--price-out", type=float, help="dollars per million output tokens")
     p.set_defaults(fn=cmd_check_model)
+    p = sub.add_parser("docs", help="rewrite docs/REFERENCE.md from the code")
+    p.add_argument("--out", default=os.path.join("docs", "REFERENCE.md"))
+    p.set_defaults(fn=cmd_docs)
     args = ap.parse_args(argv)
     return args.fn(args)
 

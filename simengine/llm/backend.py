@@ -84,7 +84,11 @@ class ModelBackend:
     def _request(self, d, user=None) -> Request:
         system, base_user = render(d.kind, d.obs)
         user = user or base_user
-        key = request_key(self.client.model, self.client.params(), system, user, f"{d.sample}|{d.hid}")
+        # One call per decision event. The same household meeting the same situation on another day is
+        # a new event and gets a fresh answer, as it would from a live model. A twin and a fork meet the
+        # same event on the same day, so they share the answer (and a fork's past costs nothing).
+        key = request_key(self.client.model, self.client.params(), system, user,
+                          f"{d.sample}|{d.hid}|{d.day}|{d.step}")
         return Request(key, system, user, d.kind, {"hid": d.hid, "day": d.day, "step": d.step,
                                                    "sample": d.sample, "persona": d.persona, "seed": d.seed})
 

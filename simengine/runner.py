@@ -10,12 +10,16 @@ from .driver import Recording, ScriptedBackend, run_many
 from .engine import RunSpec
 from .experiments import REGISTRY, Ctx
 from .llm import AnswerStore, MockClient, ModelBackend, PanelBackend, make_client
+from .llm.backend import SpendCapReached
 from .llm.pricing import NANO, dollars
 from .llm.prompts import PROMPT_VERSION, render
 from .money import fmt
 from .report import outcome_to_dict
 from .world import make_household, make_market
 from .worldlib import load_world
+
+
+SCRIPTED = ("calc", "social", "cautious")
 
 
 def make_backend(agent: str = "scripted", *, store: str = ":memory:", cap_dollars: float | None = None,
@@ -28,15 +32,21 @@ def make_backend(agent: str = "scripted", *, store: str = ":memory:", cap_dollar
     Returns (backend, personas, planted).
     """
     if agent == "scripted":
-        return ScriptedBackend(), ("calc", "social", "cautious"), True
+        return ScriptedBackend(), SCRIPTED, True
     st = AnswerStore(store)
     if agent in ("stand-in", "mock"):
-        return ModelBackend(MockClient(), st), ("calc", "social", "cautious"), True
+        return ModelBackend(MockClient(), st), SCRIPTED, True
     specs = [a.strip() for a in agent.split(",") if a.strip()]
     if cap_dollars is None and not offline:
         raise ValueError("a run on real models needs a spend cap: pass --cap DOLLARS")
     each = 0 if offline else int(cap_dollars * NANO) // len(specs)
-    backends = {s: ModelBackend(make_client(s, **client_kw), st, cap_nano=each) for s in specs}
+    backends = {}
+    for s in specs:
+        kw = dict(client_kw)
+        if not s.startswith("anthropic:"):
+            kw.pop("batch", None)
+            kw.pop("effort", None)
+        backends[s] = ModelBackend(make_client(s, **kw), st, cap_nano=each)
     return PanelBackend(backends), tuple(specs), False
 
 
@@ -56,10 +66,11 @@ def _cost(backend) -> str:
 
 
 def life(seed: int, hid: int, category: str, world_name: str, policy, backend, horizon: int = 180,
-         market_id: int = 0) -> str:
-    """One member's life next to its twin, as text."""
+         market_id: int = 0, personas=SCRIPTED) -> str:
+    """One member's life next to its twin, as text. `personas` are the agents households are spread over:
+    the scripted personas, or the model names of a real run."""
     mk = make_market(seed, category, market_id)
-    hh = make_household(seed, hid, category, sponsors=mk.sponsors)
+    hh = make_household(seed, hid, category, sponsors=mk.sponsors, personas=personas)
     world = load_world(world_name)
     a, b = run_many([RunSpec(hh, mk, world, policy, seed, horizon, keep_events=True),
                      RunSpec(hh, mk, world, Silent(), seed, horizon, keep_events=True)], backend)
@@ -105,11 +116,16 @@ def run_experiments(keys, *, agent: str = "scripted", n: int = 600, seed: int = 
     rec = Recording(backend, keep=3)
     ctx = Ctx(rec, seed=seed, n=n, category=category, horizon=horizon, personas=personas, planted=planted)
     t_all = time.time()
-    out = []
+    out, stopped = [], ""
     for key in keys:
         entry = REGISTRY[key]
         t0 = time.time()
-        outcome = entry["run"](ctx)
+        try:
+            outcome = entry["run"](ctx)
+        except SpendCapReached as e:
+            # Everything paid for is in the store, so the same command with a higher cap resumes for free.
+            stopped = f"{key} did not finish and the experiments after it did not start. {e}"
+            break
         d = outcome_to_dict(entry, outcome, time.time() - t0)
         out.append(d)
         if progress:
@@ -121,15 +137,15 @@ def run_experiments(keys, *, agent: str = "scripted", n: int = 600, seed: int = 
             examples.append({"title": f"A \"{kind}\" decision: the prompt and the answer",
                              "text": f"[system]\n{system}\n\n[user]\n{user}\n\n[answer]\n{mv.to_dict()}"})
     try:
-        hid = next(i for i in range(200) if make_household(seed, i, category).member
-                   and make_household(seed, i, category).prior_gap)
+        hid = next(i for i in range(200) if make_household(seed, i, category, personas=personas).member
+                   and make_household(seed, i, category, personas=personas).prior_gap)
         examples.append({"title": "One member's life next to its twin",
                          "text": life(seed, hid, category, "today_gemini", load_playbook("club_proactive_v1"),
-                                      backend, horizon)})
-    except StopIteration:
+                                      backend, horizon, personas=personas)})
+    except (StopIteration, SpendCapReached):
         pass
     meta = {"title": "simengine: proactive commerce simulation", "agent": agent, "evidence": backend.evidence,
             "n": n, "seed": seed, "category": category, "horizon": horizon, "planted": planted,
             "version": __version__, "prompt_version": PROMPT_VERSION, "seconds": round(time.time() - t_all, 1),
-            "cost": _cost(backend), "backend": backend.describe()}
+            "cost": _cost(backend), "backend": backend.describe(), "stopped": stopped}
     return {"meta": meta, "experiments": out, "examples": examples}
