@@ -23,13 +23,25 @@ from .decisions import Decision, Move
 from .kernel import (Bid, Ledger, Offer, check_approach, clear_slot, clear_sponsor, needs_owner,
                      quote_usable, sale_profit, validate_offer)
 from .marketing import BrandState
-from .messages import render_message
+from .messages import payload_text, render_message
 from .money import apply_bp, discounted
 from .rng import PPM, draw_bool, draw_int
 from .world.catalog import CATEGORIES
 from .world.market import KNOWN
 
 FAR = 10 ** 9
+
+
+@dataclass(frozen=True)
+class _Opt:
+    """One thing the agent can pick: a cell of an offer, with what it costs at checkout."""
+    cell: object          # the cell at the price shown (None for a rival's list offer)
+    offer: object
+    price: int            # what is paid at checkout today
+    until: int            # last day the offer's own price stands
+    pay: int = 0          # what a sponsor pays the seller on this sale
+    raw: int | None = None          # the offer's price before any public sale (ours only)
+    member_raw: int | None = None   # a member price applied at checkout only (never shown)
 
 
 @dataclass
@@ -215,6 +227,14 @@ class _Rel:
             self.used.add("quote")
         return offer
 
+    def _obs(self, offer: Offer) -> dict:
+        """What the agent is shown of an offer. A card-linked credit is paid after the purchase,
+        so it is not visible before the pick; a credit cleared before the pick is."""
+        obs = offer.to_obs(self.world.get("rules_told") == "stated")
+        if self.world.get("sponsor") == "card_linked":
+            obs.pop("partner_credit", None)
+        return obs
+
     def _sale_price(self, day: int, price: int) -> int:
         if day <= self.sale_until:
             return max(self.brand.floor, min(price, discounted(self.brand.list_price, self.sale_bp)))
@@ -252,16 +272,17 @@ class _Rel:
                                         self._extra_until if extra else 0)):
             if offer is None:
                 continue
-            obs = offer.to_obs(self.world.get("rules_told") == "stated")
+            obs = self._obs(offer)
             for cell_obs, cell in zip(obs["cells"], offer.cells):
                 key = f"{tag}.{cell.cell_id}"
                 price = self._sale_price(day, cell.price)
                 cell_obs["cell"] = key
                 cell_obs["price"] = price
-                checkout = price
+                checkout, member_raw = price, None
                 if tag == "shelf" and member_cell is not None:
-                    checkout = min(price, self._sale_price(day, member_cell.price))
-                lookup[key] = (replace(cell, price=price), offer, checkout, until, pay)
+                    member_raw = member_cell.price
+                    checkout = min(price, self._sale_price(day, member_raw))
+                lookup[key] = _Opt(replace(cell, price=price), offer, checkout, until, pay, cell.price, member_raw)
             shown.append(obs)
         return shown, lookup
 
@@ -275,6 +296,8 @@ class _Rel:
                  "facts": brand.facts(), "memory": self.bs[brand.brand_id].memory_obs(day), "offers": ours}
             if self.payload and self.world.get("payload_by_agent") == "on":
                 c["payload"] = self.payload
+                c["summary"] = payload_text(self.payload, brand.name, self._sale_price(day, brand.list_price),
+                                            brand.facts())
                 self.used.add("payload_by_agent")
             cands.append(c)
         for r in self.mk.rivals:
@@ -282,7 +305,7 @@ class _Rel:
             cell = {"cell": "list", "price": price,
                     "terms": {"return_days": r.return_days, "delivery_days": r.delivery_days, "hold_days": 0,
                               "hold_fee": 0, "protection_days": 0, "swap": False}}
-            lookup[r.brand_id] = {"list": (None, None, price, FAR, 0)}
+            lookup[r.brand_id] = {"list": _Opt(None, None, price, FAR)}
             if r.brand_id in self.declined:
                 continue
             cands.append({"seller": r.brand_id, "name": r.name, "known": KNOWN[r.known], "facts": r.facts(),
@@ -385,8 +408,10 @@ class _Rel:
                     for cell in o["cells"]:
                         if cell["price"] > target:
                             cell["price"] = target
-                            c0, off, _, until, pay = lookup[mv.target][cell["cell"]]
-                            lookup[mv.target][cell["cell"]] = (replace(c0, price=target), off, target, until, pay)
+                            o = lookup[mv.target][cell["cell"]]
+                            lookup[mv.target][cell["cell"]] = replace(
+                                o, cell=replace(o.cell, price=target), price=target, until=day + 2, raw=target,
+                                member_raw=None)
                             changed = True
             if changed:
                 self.c["talk_improved"] += 1
@@ -402,12 +427,23 @@ class _Rel:
                     cell = cand["offers"][0]["cells"][0]
                     if cell["price"] > target:
                         cell["price"] = target
-                        lookup[mv.target]["list"] = (None, None, target, day, 0)
+                        lookup[mv.target]["list"] = _Opt(None, None, target, day)
                         return f"improves to {target}"
         return "holds its price"
 
+    def _price_now(self, day, seller, opt: _Opt) -> int:
+        """What the same option costs at checkout on a later day."""
+        if seller != self.brand.brand_id:
+            return self.mk.seller(seller).price_on(self.seed, day)
+        raw = opt.raw if (opt.raw is not None and day <= opt.until) else self.brand.list_price
+        cur = self._sale_price(day, raw)
+        if opt.member_raw is not None:
+            cur = min(cur, self._sale_price(day, opt.member_raw))
+        return cur
+
     def _intent(self, day, seller, cell_key, lookup, action, via):
-        cell, offer, price, until, pay = lookup[seller][cell_key]
+        opt = lookup[seller][cell_key]
+        cell, offer, price, pay = opt.cell, opt.offer, opt.price, opt.pay
         locked = -1
         if offer is not None and offer.quote is not None and quote_usable(
                 offer.quote, day, str(self.hh.hid), offer.offer_id in self.quote_used):
@@ -427,7 +463,7 @@ class _Rel:
         self.c["asks_owner"] += 1
         delay = self.hh.owner_delay + (1 if self.world.get("agent_may") == "report_only" else 0)
         self.pending.append({"due": day + delay, "asked": day, "seller": seller, "cell": cell, "offer": offer,
-                             "price": price, "locked": locked, "until": until, "via": via, "pay": pay})
+                             "price": price, "locked": locked, "opt": opt, "via": via, "pay": pay})
         self.awaiting = True
         self.ledger.add(day, "ask_owner", seller=seller, price=price, due=day + delay)
 
@@ -449,12 +485,7 @@ class _Rel:
                 continue
             price = p["price"]
             if day > p["asked"]:
-                if p["seller"] == self.brand.brand_id:
-                    base = p["cell"].price if (p["cell"] is not None and day <= p["until"]) \
-                        else self.brand.list_price
-                    cur = self._sale_price(day, base)
-                else:
-                    cur = self.mk.seller(p["seller"]).price_on(self.seed, day)
+                cur = self._price_now(day, p["seller"], p["opt"])
                 if cur > price:
                     if p["locked"] >= day:
                         self.c["locks_used"] += 1
@@ -620,7 +651,7 @@ class _Rel:
             kind = spec.get("kind", "price_offer")
             offer = self._build(spec, day, "msg") if spec.get("cells") or kind == "price_offer" else None
             pay = self._sponsor_pay
-            offer_obs = offer.to_obs(self.world.get("rules_told") == "stated") if offer else None
+            offer_obs = self._obs(offer) if offer else None
             if offer_obs:
                 for cell_obs in offer_obs["cells"]:
                     cell_obs["price"] = self._sale_price(day, cell_obs["price"])
@@ -674,7 +705,8 @@ class _Rel:
             else:
                 cell = min(offer.cells, key=lambda c: (c.price, c.cell_id))
                 price = self._sale_price(day, cell.price)
-                lookup = {brand.brand_id: {"x": (replace(cell, price=price), offer, price, valid_until, pay)}}
+                lookup = {brand.brand_id: {"x": _Opt(replace(cell, price=price), offer, price, valid_until, pay,
+                                                     cell.price)}}
                 self._intent(day, brand.brand_id, "x", lookup, "choose", "approach")
 
     def _owner_on_relay(self, day, kind, offer, valid_until, pay):
@@ -731,7 +763,7 @@ class _Rel:
         cell = None
         if seller == self.brand.brand_id:
             cell = replace(build_offer(None, self.brand, day, "watch").cells[0], price=price)
-        self._intent(day, seller, "w", {seller: {"w": (cell, None, price, day, 0)}}, "choose", "watch")
+        self._intent(day, seller, "w", {seller: {"w": _Opt(cell, None, price, day)}}, "choose", "watch")
 
     def _standing(self, day):
         if self.world.get("seller_knows") != "standing_order" or not self.hh.member:

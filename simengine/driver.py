@@ -80,3 +80,32 @@ def branch_of(spec: RunSpec, day: int, patch: dict, tag: str, rep: int = 0) -> R
     patch = dict(patch)
     patch.setdefault("sample", f"{spec.sample}/{tag}/r{rep}")
     return replace(spec, patches=tuple(spec.patches) + ((day, patch),), tag=tag)
+
+
+class Recording:
+    """Wraps a backend and keeps the first decisions and moves of each kind, for examples in a report."""
+
+    def __init__(self, backend, keep: int = 40):
+        self.backend, self.keep = backend, keep
+        self.seen = {"gatekeep": [], "pick": [], "talk": []}
+        self.count = 0
+
+    @property
+    def name(self):
+        return self.backend.name
+
+    @property
+    def evidence(self):
+        return self.backend.evidence
+
+    def describe(self):
+        return self.backend.describe()
+
+    def decide(self, decisions):
+        decisions = list(decisions)
+        moves = self.backend.decide(decisions)
+        self.count += len(decisions)
+        for d, m in zip(decisions, moves):
+            if len(self.seen[d.kind]) < self.keep:
+                self.seen[d.kind].append((d, m))
+        return moves

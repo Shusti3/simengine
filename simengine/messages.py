@@ -60,3 +60,18 @@ def render_message(brand_name: str, product: str, offer_obs: dict | None, kind: 
             text += f" Includes a {fmt(pc['value'])} credit at {pc['use_at']}."
         text += _PRESSURE.get(offer_obs.get("pressure", ""), "").format(list_price=fmt(list_price))
     return text
+
+
+def payload_text(variant: str, name: str, price: int, facts: dict) -> str:
+    """The same true facts in a different order. Nothing is added and nothing is left out."""
+    parts = {
+        "price": f"{fmt(price)}.",
+        "proof": f"Rated {facts.get('rating', 0) / 10:.1f} from {facts.get('reviews', 0)} reviews"
+                 + (f", {facts['badge'].replace('_', ' ')}" if facts.get("badge") else "") + ".",
+        "terms": f"{facts.get('return_days', 0)}-day returns, delivered in {facts.get('delivery_days', 0)} days.",
+    }
+    order = {"price_first": ("price", "proof", "terms"), "proof_first": ("proof", "terms", "price"),
+             "terms_first": ("terms", "price", "proof")}.get(variant)
+    if order is None:
+        return ""
+    return f"{name}: " + " ".join(parts[k] for k in order)
