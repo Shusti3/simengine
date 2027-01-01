@@ -2,7 +2,7 @@
   "name": "today_autobuy",
   "platform": "marketplace_assistant",
   "checked": "2026-12-31",
-  "note": "A marketplace's own assistant with auto-buy at a target price (Rufus Auto Buy since 2025-11, Alexa+): the agent buys alone when the price is met. A closed garden: no brand inbox, sponsored placement is sold, the brand knows nothing about the shopper. Evidence level: Platform, from the BearClaw vault.",
+  "note": "A marketplace's own assistant with auto-buy at a target price (Rufus Auto Buy since 2025-11, Alexa+): the agent buys alone when the price is met. A closed garden: no brand inbox, sponsored placement is sold, the brand knows nothing about the shopper. Evidence level: Platform, from the team's research notes.",
   "dials": {
     "door_richer_answer": "on", "door_ask": "off", "door_inbox": "off", "door_paid_slot": "on",
     "door_direct_line": "off", "seller_knows": "nothing", "agent_knows_club": "nothing",

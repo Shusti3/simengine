@@ -2,7 +2,7 @@
   "name": "today_guest",
   "platform": "generic_agent",
   "checked": "2026-12-31",
-  "note": "The plain case: an outside agent reaches the store through pull calls only and the order arrives as a guest order. The store answers one question per request from its facts. The brand has its own club file but nothing in the order says the buyer is a member. Evidence level: Platform, from the BearClaw vault.",
+  "note": "The plain case: an outside agent reaches the store through pull calls only and the order arrives as a guest order. The store answers one question per request from its facts. The brand has its own club file but nothing in the order says the buyer is a member. Evidence level: Platform, from the team's research notes.",
   "dials": {
     "door_richer_answer": "on", "door_ask": "one_question", "door_inbox": "off", "door_paid_slot": "off",
     "door_direct_line": "off", "seller_knows": "club_history", "agent_knows_club": "nothing",

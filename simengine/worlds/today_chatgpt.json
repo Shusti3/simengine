@@ -2,7 +2,7 @@
   "name": "today_chatgpt",
   "platform": "chatgpt",
   "checked": "2026-12-31",
-  "note": "ChatGPT: scheduled tasks watch the web and connected apps and only notify; no checkout of its own since Instant Checkout ended (2026-03-24), so the owner completes the purchase. ChatGPT Ads sell placement. The Amex Offers plugin (2026-12-11) surfaces card-linked offers funded by merchants. Evidence level: Platform, from the BearClaw vault.",
+  "note": "ChatGPT: scheduled tasks watch the web and connected apps and only notify; no checkout of its own since Instant Checkout ended (2026-03-24), so the owner completes the purchase. ChatGPT Ads sell placement. The Amex Offers plugin (2026-12-11) surfaces card-linked offers funded by merchants. Evidence level: Platform, from the team's research notes.",
   "dials": {
     "door_richer_answer": "on", "door_ask": "one_question", "door_inbox": "on", "door_paid_slot": "on",
     "door_direct_line": "off", "seller_knows": "club_history", "agent_knows_club": "nothing",

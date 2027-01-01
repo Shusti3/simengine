@@ -7,6 +7,7 @@ name = "simengine"
 version = "0.1.0"
 description = "Simulation and inference engine for proactive commerce and marketing to AI shopping agents"
 requires-python = ">=3.10"
+readme = "README.md"
 dependencies = []
 
 [project.optional-dependencies]
@@ -19,4 +20,4 @@ simengine = "simengine.cli:main"
 include = ["simengine*"]
 
 [tool.setuptools.package-data]
-simengine = ["prompts/*.txt"]
+simengine = ["prompts/*.txt", "worlds/*.json", "playbooks/*.json"]

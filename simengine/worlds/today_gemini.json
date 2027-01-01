@@ -2,7 +2,7 @@
   "name": "today_gemini",
   "platform": "gemini_agent",
   "checked": "2026-12-31",
-  "note": "Gemini Agent tab (US, CA, AU, KR since 2026-12-14): reads Gmail and Calendar, deal watch, checkout on one tap. Member lists per tier (Loyalty Customer Match) let a member price show before the pick in the US. Direct Offers is a pilot in which Google decides who sees the discount. Evidence level: Platform, from the BearClaw vault.",
+  "note": "Gemini Agent tab (US, CA, AU, KR since 2026-12-14): reads Gmail and Calendar, deal watch, checkout on one tap. Member lists per tier (Loyalty Customer Match) let a member price show before the pick in the US. Direct Offers is a pilot in which Google decides who sees the discount. Evidence level: Platform, from the team's research notes.",
   "dials": {
     "door_richer_answer": "on", "door_ask": "one_question", "door_inbox": "on", "door_paid_slot": "on",
     "door_direct_line": "off", "seller_knows": "club_history", "agent_knows_club": "before_pick",
