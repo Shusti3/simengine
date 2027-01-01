@@ -29,6 +29,10 @@ class MutationProposer:
         self.seed, self.cross_ppm = seed, cross_ppm
 
     def propose(self, parents, count: int, generation: int) -> list:
+        """`count` children of the given parents, each as (playbook data, note on what changed).
+
+        Every draw is keyed by the seed, the generation and the child's index, so a search is repeatable.
+        """
         out = []
         for j in range(count):
             key = ("evolve", generation, j)
@@ -71,12 +75,17 @@ class ModelProposer:
     """Asks a language model for new playbooks. Whatever does not parse or validate is dropped and
     replaced by a seeded mutation, so a search never stalls on a bad answer.
 
-    `client` is any client of `simengine.llm` (it needs `complete_many`). `cap_nano` is the most this
-    proposer may spend, in billionths of a dollar; after that it falls back to mutations.
+    `client` is any client of `simengine.llm` (it needs `complete_many`). `cap_nano` is the spend, in
+    billionths of a dollar, after which this proposer stops asking and falls back to mutations. One
+    request is sent per generation, so the cap can be passed by at most one request. A cap needs a
+    known price: a client that cannot price its model is refused, as on the decision path.
     """
     name = "language model"
 
     def __init__(self, client, *, cap_nano: int = 0, seed: int = 1, show: int = 4):
+        price = getattr(client, "price", None)
+        if cap_nano and callable(price) and price() is None:
+            raise ValueError(f"no price is known for {client.model}: pass price_in and price_out to use a cap")
         self.client, self.cap_nano, self.show = client, cap_nano, show
         self.fallback = MutationProposer(seed)
         self.stats = {"asked": 0, "proposed": 0, "unusable_answers": 0, "cost_nano": 0, "from_fallback": 0}
@@ -94,6 +103,10 @@ class ModelProposer:
         return "\n".join(lines)
 
     def propose(self, parents, count: int, generation: int) -> list:
+        """Ask the model once for `count` playbooks; fill what is missing or unusable with seeded mutations.
+
+        Returns (playbook data, note) pairs. Nothing here is trusted: the search validates each before it runs.
+        """
         out = []
         if not self.cap_nano or self.stats["cost_nano"] < self.cap_nano:
             self.stats["asked"] += 1

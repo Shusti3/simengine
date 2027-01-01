@@ -23,6 +23,7 @@ every experiment) works unchanged on top of it.
 from __future__ import annotations
 
 import json
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import lru_cache
@@ -39,6 +40,7 @@ OURS = "brand"                   # the id our brand has in every market of this 
 
 @lru_cache(maxsize=None)
 def system_prompt() -> str:
+    """The tool agent's instructions, read from `simengine/prompts/sandbox.txt`."""
     return resources.files("simengine").joinpath("prompts", "sandbox.txt").read_text(encoding="utf-8").strip()
 
 
@@ -53,12 +55,22 @@ TASK = {
 
 
 def first_message(session: Session) -> str:
+    """The first user message of a session: the task for this kind of decision, then the briefing.
+
+    It holds only what the agent is told up front; everything else has to be looked up with the tools.
+    """
     return (TASK[session.kind] + "\n\nBriefing:\n"
             + json.dumps(session.briefing, sort_keys=True, ensure_ascii=False, indent=1))
 
 
 # ---- a harness that browses by rule -----------------------------------------------------------------
 class Browser:
+    """A harness that looks by a fixed rule and lets an ordinary backend decide.
+
+    It lists the catalog (or the inbox), opens the first `open_first` products (all when None), hands
+    `brain` the situation exactly as far as it was opened, and carries the move out with tool calls.
+    It separates how far an agent looks from how it decides.
+    """
     def __init__(self, brain, open_first: int | None = None):
         if open_first is not None and open_first < 1:
             raise ValueError("open_first is at least 1, or None to open everything")
@@ -69,9 +81,11 @@ class Browser:
 
     @property
     def evidence(self) -> str:
+        """The evidence level of the backend that decides."""
         return getattr(self.brain, "evidence", "")
 
     def browse(self, s: Session) -> None:
+        """Make the looking calls on one session: list, then open what the rule says."""
         if s.kind == "gatekeep":
             for m in s.call("list_inbox")["messages"]:
                 s.call("read_message", {"id": m["id"]})
@@ -86,6 +100,7 @@ class Browser:
             s.call("get_product", {"id": pid})
 
     def run(self, sessions) -> None:
+        """Browse every session, ask the brain once for all of them, and carry out each move with tool calls."""
         for s in sessions:
             self.browse(s)
         moves = self.brain.decide([replace(s.d, obs=s.observation()) for s in sessions])
@@ -97,7 +112,36 @@ class Browser:
 
 
 # ---- a model that drives the tools itself -------------------------------------------------------------
+class _Budget:
+    """What one model has spent so far, shared by the conversations that run at the same time."""
+
+    def __init__(self, cap_nano: int | None, spent_nano: int):
+        self.cap, self.spent, self._lock = cap_nano, spent_nano, threading.Lock()
+
+    def left(self) -> bool:
+        return self.cap is None or self.spent < self.cap
+
+    def add(self, nano: int) -> None:
+        with self._lock:
+            self.spent += nano
+
+
 class ToolAgent:
+    """An agent in which a model drives the tools itself, one conversation per decision.
+
+    `client` is a client of `simengine/llm/clients.py`. Conversations run in a small thread pool; the
+    answer store is read and written on the calling thread only. A finished conversation is stored
+    whole under the model, its settings, the instructions, the first message, the situation behind the
+    tools and the decision event, so a repeat run replays it without a call. `max_steps` bounds the
+    model turns of one decision. A session that ends without a deciding call is left undecided and gets
+    the safe fallback move from `SandboxBackend`.
+
+    `cap_nano` is the spend cap, counted over everything the store holds for this model, earlier runs
+    included. The cost of a model turn is known only after it, so the cap works like this: no new turn
+    starts once the cap is reached, and the run stops with SpendCapReached. It can be passed by the
+    turns already in flight, at most `workers` of them. A conversation that the cap or a failed request
+    cut short is kept for its cost only and is asked again on the next run.
+    """
     def __init__(self, client, store: AnswerStore | None = None, *, cap_nano: int | None = None,
                  max_steps: int = 12, workers: int = 8):
         self.client = client
@@ -105,12 +149,14 @@ class ToolAgent:
         self.cap_nano, self.max_steps, self.workers = cap_nano, max_steps, workers
         self.name = f"tools({client.provider}:{client.model})"
         self.stats = dict(sessions=0, from_store=0, model_turns=0, nudges=0, refusals=0, errors=0, cut_off=0,
-                          out_of_steps=0, tokens_in=0, tokens_out=0, cost_nano=0, cost_unknown=0)
+                          out_of_steps=0, stopped_by_cap=0, tokens_in=0, tokens_out=0, cost_nano=0,
+                          cost_unknown=0)
         if cap_nano is not None and client.price() is None:
             raise ValueError(f"no price is known for {client.model}: pass price_in and price_out to use a cap")
 
     @property
     def evidence(self) -> str:
+        """The evidence level of results produced through this agent."""
         if self.client.provider == "stand-in":
             return "Stand-in (a scripted persona driving the sandbox's tools; not a finding about real agents)"
         return (f"Lab ({self.client.model} using a mock store and inbox through tools, in invented "
@@ -125,12 +171,15 @@ class ToolAgent:
         return request_key(self.client.model, self.client.params() + f";tools;steps={self.max_steps}", system,
                            user + "\n" + world, f"{s.d.sample}|{s.d.hid}|{s.d.day}|{s.d.step}")
 
-    def _live(self, s: Session, system: str, user: str) -> dict:
+    def _live(self, s: Session, system: str, user: str, budget: _Budget) -> dict:
         """One conversation with the model. Returns its record: the calls made and what it cost."""
         chat = open_chat(self.client, system, user, s.tools, meta=s.d)
         rec = {"calls": [], "stop": "end", "served_by": "", "tokens_in": 0, "tokens_out": 0, "cost_nano": 0,
                "cost_unknown": 0, "turns": 0, "nudges": 0}
         for _ in range(self.max_steps):
+            if not budget.left():
+                rec["stop"] = "cap"               # the cap is reached: no further model turn is started
+                break
             turn = chat.step()
             rec["turns"] += 1
             rec["tokens_in"] += turn.tokens_in
@@ -139,6 +188,7 @@ class ToolAgent:
                 rec["cost_unknown"] += 1
             else:
                 rec["cost_nano"] += turn.cost_nano
+                budget.add(turn.cost_nano)
             rec["served_by"] = turn.served_by or rec["served_by"]
             if turn.stop not in ("end", "tool_use"):
                 # A refusal, an error, or an answer cut off by its token limit. A cut-off answer can hold
@@ -165,9 +215,17 @@ class ToolAgent:
         return rec
 
     def run(self, sessions) -> None:
-        if self.cap_nano is not None and self.stats["cost_nano"] >= self.cap_nano:
+        """Drive every session to its end: replay from the store where possible, converse live for the rest.
+
+        Raises SpendCapReached when the cap is used up: before anything is sent if it already was, or
+        after the conversations that finished have been stored if it was reached on the way.
+        """
+        spent = self.store.spent_nano(self.client.model) if self.cap_nano is not None else 0
+        if self.cap_nano is not None and spent >= self.cap_nano:
             raise SpendCapReached(f"the spend cap of {dollars(self.cap_nano)} for {self.client.model} in the "
-                                  f"sandbox is used up ({dollars(self.stats['cost_nano'])} spent)")
+                                  f"sandbox is used up ({dollars(spent)} spent). Stored conversations are "
+                                  "kept; raise the cap to resume.")
+        budget = _Budget(self.cap_nano, spent)
         system = system_prompt()
         live = []
         for s in sessions:                            # the store is read and written on this thread only
@@ -182,11 +240,16 @@ class ToolAgent:
             for name, args in json.loads(row[0])["calls"]:
                 s.call(name, args)
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
-            recs = list(pool.map(lambda item: self._live(item[0], system, item[1]), live))
+            recs = list(pool.map(lambda item: self._live(item[0], system, item[1], budget), live))
         for (s, user, key), rec in zip(live, recs):
-            self.store.put(key, self.client.model, "sandbox:" + s.kind, json.dumps(rec, sort_keys=True),
-                           rec["served_by"], rec["stop"], rec["tokens_in"], rec["tokens_out"], rec["cost_nano"],
-                           user)
+            # A conversation cut short by the cap or by a failed request is not an answer of the model.
+            # It is kept under a side key, for its cost only, so the next run asks again and no spend
+            # is forgotten.
+            unfinished = rec["stop"] == "cap" or rec["stop"].startswith("error")
+            if not unfinished or rec["turns"]:
+                self.store.put(key + (f"|unfinished|{spent}" if unfinished else ""), self.client.model,
+                               "sandbox:" + s.kind, json.dumps(rec, sort_keys=True), rec["served_by"],
+                               rec["stop"], rec["tokens_in"], rec["tokens_out"], rec["cost_nano"], user)
             self.stats["model_turns"] += rec["turns"]
             self.stats["nudges"] += rec["nudges"]
             for k in ("tokens_in", "tokens_out", "cost_nano", "cost_unknown"):
@@ -197,8 +260,14 @@ class ToolAgent:
                 self.stats["errors"] += 1
             elif rec["stop"] == "out_of_steps":
                 self.stats["out_of_steps"] += 1
+            elif rec["stop"] == "cap":
+                self.stats["stopped_by_cap"] += 1
             elif rec["stop"] not in ("end", "no_final_call"):
                 self.stats["cut_off"] += 1
+        if self.stats["stopped_by_cap"]:
+            raise SpendCapReached(f"the spend cap of {dollars(self.cap_nano)} for {self.client.model} in the "
+                                  f"sandbox was reached ({dollars(budget.spent)} spent). Finished "
+                                  "conversations are stored; raise the cap to resume.")
 
 
 # ---- the backend ----------------------------------------------------------------------------------
@@ -215,17 +284,24 @@ class SandboxBackend:
 
     @property
     def stats(self) -> dict:
+        """The counters of the agent inside (tokens, cost, turns), when it keeps any."""
         return getattr(self.agent, "stats", None) or getattr(getattr(self.agent, "brain", None), "stats", {}) or {}
 
     @property
     def evidence(self) -> str:
+        """The inner agent's evidence level, marked as acting through the sandbox."""
         return self.agent.evidence + " Acting through the sandbox: a mock store and inbox used by tool calls."
 
     def describe(self) -> dict:
+        """What the run record keeps about this backend: the funnel and the agent's counters."""
         return {"backend": self.name, "evidence": self.evidence, "page_size": self.page_size,
                 "funnel": self.funnel, **{k: v for k, v in self.stats.items() if not isinstance(v, dict)}}
 
     def decide(self, decisions):
+        """Turn each decision into a session, let the agent act in it, and return the moves.
+
+        Also counts the funnel (listed, opened, bought, fallbacks) and keeps a few traces per kind.
+        """
         sessions = [Session(d, self.page_size) for d in decisions]
         self.agent.run(sessions)
         for s in sessions:

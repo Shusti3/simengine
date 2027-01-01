@@ -284,6 +284,45 @@ class ToolLoop(unittest.TestCase):
         with self.assertRaises(SpendCapReached):
             be.decide([SEEN["pick"][1]])
 
+    def test_the_cap_stops_a_conversation_between_two_model_turns(self):
+        look = Turn([("a", "search_catalog", {})], stop="tool_use", cost_nano=30)
+        agent, plan = self._agent([look, look, look, Turn([("z", "leave", {})], stop="tool_use", cost_nano=30)],
+                                  cap_nano=40)
+        with self.assertRaises(SpendCapReached):
+            SandboxBackend(agent).decide([SEEN["pick"][0]])
+        self.assertEqual(len(plan.last.left), 2)                     # two turns were paid for, no third began
+        self.assertEqual(agent.stats["stopped_by_cap"], 1)
+        self.assertEqual(agent.store.spent_nano("m"), 60)            # what was spent is on record
+
+    def test_the_cap_counts_what_earlier_runs_spent_on_the_same_store(self):
+        agent, _ = self._agent([Turn([("a", "leave", {})], stop="tool_use", cost_nano=50)], cap_nano=40)
+        SandboxBackend(agent).decide([SEEN["pick"][0]])
+        later, plan = self._agent([Turn([("a", "leave", {})], stop="tool_use", cost_nano=1)], cap_nano=40)
+        later.store = agent.store
+        plan.last = None
+        with self.assertRaises(SpendCapReached):
+            SandboxBackend(later).decide([SEEN["pick"][1]])
+        self.assertIsNone(plan.last)                                 # nothing was sent
+
+    def test_a_conversation_cut_short_is_asked_again_and_never_replayed(self):
+        d = SEEN["pick"][0]
+        for cut in ([Turn([("a", "search_catalog", {})], stop="tool_use", cost_nano=30)] * 3,     # by the cap
+                    [Turn([("a", "search_catalog", {})], stop="tool_use", cost_nano=5),
+                     Turn(stop="error:http_500")]):                                               # by an error
+            agent, _ = self._agent(cut, cap_nano=40)
+            try:
+                SandboxBackend(agent).decide([d])
+            except SpendCapReached:
+                pass
+            again, plan = self._agent([Turn([("z", "leave", {})], stop="tool_use", cost_nano=1)], cap_nano=10 ** 6)
+            again.store = agent.store
+            mv = SandboxBackend(again).decide([d])[0]
+            self.assertEqual((mv.action, again.stats["from_store"], again.stats["model_turns"]), ("none", 0, 1))
+            third, _ = self._agent([], cap_nano=10 ** 6)
+            third.store = agent.store
+            SandboxBackend(third).decide([d])                        # the finished conversation does replay
+            self.assertEqual((third.stats["from_store"], third.stats["model_turns"]), (1, 0))
+
     def test_the_first_message_holds_the_briefing_and_never_the_store(self):
         d = next(d for d in SEEN["pick"] if len(d.obs["candidates"]) >= 2)
         text = system_prompt() + first_message(Session(d))

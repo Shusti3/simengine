@@ -300,8 +300,12 @@ def cmd_evolve(args) -> int:
     if args.proposer:
         if args.proposer_cap is None:
             raise SystemExit("a language model as proposer needs --proposer-cap DOLLARS")
-        proposer = ModelProposer(make_client(args.proposer), cap_nano=int(args.proposer_cap * 1_000_000_000),
-                                 seed=args.seed)
+        priced = {k: v for k, v in _client_kw(args).items() if k != "batch"}   # one request a generation: no batch
+        try:
+            proposer = ModelProposer(make_client(args.proposer, **priced),
+                                     cap_nano=int(args.proposer_cap * 1_000_000_000), seed=args.seed)
+        except ValueError as e:
+            raise SystemExit(str(e))
     try:
         res = search(train, generations=args.generations, children=args.children, starts=starts, seed=args.seed,
                      proposer=proposer,
@@ -427,7 +431,9 @@ def main(argv=None) -> int:
     p.set_defaults(fn=cmd_check_model)
     p = sub.add_parser("calibrate", help="fit the scripted agents to answered probes; writes a posterior file")
     _agent_args(p)
-    p.add_argument("--probes", type=int, default=300, help="situations to ask the agent")
+    p.add_argument("--probes", type=int, default=540,
+                   help="situations to ask the agent; three quarters go to the fit (use at least 540: with "
+                        "about 150 fitted probes the fit is not reliably better than the unfitted default)")
     p.add_argument("--probes-file", help="answered probes from elsewhere (JSON lines); nothing is asked")
     p.add_argument("--out", default="posterior.json")
     p.set_defaults(fn=cmd_calibrate)

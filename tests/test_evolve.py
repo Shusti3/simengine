@@ -187,6 +187,16 @@ class Proposers(unittest.TestCase):
         self.assertEqual(prop.stats["asked"], 1)
         self.assertEqual(len(model.requests), 1)
 
+    def test_a_cap_is_refused_when_the_model_has_no_known_price(self):
+        class Unpriced(FakeModel):
+            model = "some-model"
+
+            def price(self):
+                return None
+        with self.assertRaises(ValueError):
+            ModelProposer(Unpriced([]), cap_nano=4000)
+        ModelProposer(Unpriced([]))                             # no cap asked for: nothing to enforce
+
     def test_a_model_that_proposes_nonsense_cannot_get_it_run(self):
         junk = [{"steps": [{"when": {}, "do": {"do": "approach", "offer": {"pressure": "countdown", "cells": [{}]}}}]}]
         res = search(_arena(20), generations=1, children=1, proposer=ModelProposer(FakeModel([json.dumps(junk)])),
