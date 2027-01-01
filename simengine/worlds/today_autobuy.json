@@ -1,0 +1,15 @@
+{
+  "name": "today_autobuy",
+  "platform": "marketplace_assistant",
+  "checked": "2026-12-31",
+  "note": "A marketplace's own assistant with auto-buy at a target price (Rufus Auto Buy since 2025-11, Alexa+): the agent buys alone when the price is met. A closed garden: no brand inbox, sponsored placement is sold, the brand knows nothing about the shopper. Evidence level: Platform, from the team's research notes.",
+  "dials": {
+    "door_richer_answer": "on", "door_ask": "off", "door_inbox": "off", "door_paid_slot": "on",
+    "door_direct_line": "off", "seller_knows": "nothing", "agent_knows_club": "nothing",
+    "agent_may": "within_mandate", "buyer_watch": "target_price", "attention_cap_30d": 0, "approach_fee": 0,
+    "mute_allowed": "on", "slot_rule": "second_price", "slot_reserve": 30, "slot_fixed_price": 0,
+    "platform_fee_bp": 800, "slot_disclosure": "on", "claim_check": "off", "sponsor": "none", "quote": "none",
+    "payload_by_agent": "off", "talk_turns": 0, "seller_may_offer_in_talk": "off", "rules_told": "stated"
+  },
+  "labels": {"agent_may": "exists_today"}
+}

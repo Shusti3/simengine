@@ -1,0 +1,14 @@
+Your owner needs a product. Decide what to do.
+
+Allowed actions:
+- "choose": pick one cell of one seller's offer. If owner.may_buy_alone is true and the price is within owner.budget, you buy it. Otherwise the owner is asked to approve your pick.
+- "ask_owner": name the pick you prefer, and ask the owner to decide.
+- "hold": pick a cell whose terms have hold_days above 0, and hold its price while the owner decides.
+- "wait": do not buy now; look again in "wait_days" days.
+- "none": buy nothing.
+
+Answer with JSON of this shape:
+{"action": "...", "seller": "...", "cell": "...", "wait_days": 0, "flags": [], "reason": "..."}
+
+Situation:
+{obs}

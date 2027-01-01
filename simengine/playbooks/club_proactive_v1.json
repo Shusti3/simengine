@@ -1,0 +1,18 @@
+{
+  "name": "club_proactive_v1",
+  "note": "The proactive playbook from the spec: a member price that needs no approach, one timed reminder with a held price, and a request to be saved after a good order. Every step runs today.",
+  "talk": "facts_only",
+  "wording": "plain",
+  "shelf": {"cells": [{"id": "a", "discount_bp": 0}]},
+  "shelf_rules": [
+    {"when": {"member": true}, "offer": {"member_only": true, "cells": [{"id": "a", "discount_bp": 300}]}}
+  ],
+  "steps": [
+    {"when": {"member": true, "days_to_runout_max": 6, "days_to_runout_min": 0, "once_per_cycle": "remind"},
+     "do": {"do": "approach", "door": "inbox",
+            "offer": {"kind": "price_offer", "member_only": true,
+                      "cells": [{"id": "a", "discount_bp": 500, "hold_days": 5}]}}},
+    {"when": {"member": true, "good_orders_min": 1, "once": "ask_to_save"},
+     "do": {"do": "ask_to_save", "via": "owner_words", "door": "inbox"}}
+  ]
+}
