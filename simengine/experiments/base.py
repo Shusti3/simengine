@@ -13,7 +13,8 @@ from ..world import make_household, make_market
 from ..worldlib import load_world
 
 REGISTRY = {}
-GROUPS = ("one decision", "relationship over time", "forks", "inference", "engine checks")
+GROUPS = ("one decision", "relationship over time", "forks", "inference", "learning", "rivals", "sandbox",
+          "engine checks")
 
 
 def experiment(key: str, title: str, question: str, group: str):

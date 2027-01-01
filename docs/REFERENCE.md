@@ -114,7 +114,7 @@ A playbook is the seller's policy over time, as a file in `simengine/playbooks/`
 
 ## Experiments
 
-22 experiments. Run one with `python -m simengine run <key>` (a prefix such as `E1` is enough), or all of them with `run all`.
+24 experiments. Run one with `python -m simengine run <key>` (a prefix such as `E1` is enough), or all of them with `run all`.
 
 ### One decision
 
@@ -156,6 +156,23 @@ A playbook is the seller's policy over time, as a file in `simengine/playbooks/`
 | Key | Title | The question it answers |
 |---|---|---|
 | `I1_patterns` | Reading the moves | Can the agent's early moves tell who will buy from us later? Which kinds of relationship exist, and what explains the gain? A pattern found here is only a lead: the fork at the end is what tests it. |
+
+### Learning
+
+| Key | Title | The question it answers |
+|---|---|---|
+| `M1_whom` | Whom to approach, learned from the twins | Every member has a twin, so the effect of a playbook on each single member is known. Where is that effect large, where is it zero, and how much does a short rule earn when it may use only what a seller really knows? |
+| `M2_holdout` | What a brand's own holdout test can prove | A real brand has no twins. It keeps a random holdout group and compares means. Is that estimate right on average, does its interval hold, and how many members does the brand need before the added profit shows? |
+
+### Rivals
+
+| Key | Title | The question it answers |
+|---|---|---|
+
+### Sandbox
+
+| Key | Title | The question it answers |
+|---|---|---|
 
 ### Engine checks
 
