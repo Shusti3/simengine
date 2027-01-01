@@ -54,8 +54,9 @@ class RunSpec:
     horizon: int = 180
     sample: str = "s0"
     tag: str = ""
-    patches: tuple = ()          # ((day, {"world"|"policy"|"sample"|"hh": ...}), ...) applied from that day on
+    patches: tuple = ()          # ((day, {"world"|"policy"|"sample"|"hh"|"rivals": ...}), ...) from that day on
     keep_events: bool = False
+    rivals: dict | None = None   # {rival id: Policy}: rivals that approach and bid. None: price lists only
 
 
 @dataclass
@@ -74,6 +75,7 @@ class Result:
     digest: str
     default: str
     events: list = field(default_factory=list)
+    rivals: dict = field(default_factory=dict)      # {rival id: its own counters}, see _RIVAL_COUNTERS
 
     def __getitem__(self, k):
         return self.counts[k]
@@ -93,6 +95,13 @@ _COUNTERS = (
     "good_orders", "bad_orders", "decisions", "invalid_moves", "shortlisted_ours", "picks",
     "picked_ours", "member_discount_unseen", "default_day", "claims_removed", "saved_by_store_text",
 )
+
+
+# What is counted for every rival, whether or not it acts. A rival's profit uses the same arithmetic as ours.
+_RIVAL_COUNTERS = ("profit", "revenue", "sales", "returns", "discount_given", "slot_spend", "approach_fees",
+                   "approaches", "blocked", "relayed", "acted", "filed", "dropped", "muted", "muted_by_owner",
+                   "default_saved", "hold_income", "bad_orders")
+RIVAL_HISTORY_PPM = 800_000      # share of a rival's members whose buying rhythm its club file knows
 
 
 class _Rel:
@@ -136,21 +145,42 @@ class _Rel:
         self._n_today = {}
         self._oid = 0
         self._sponsor_pay = 0
+        # ---- rivals. Counted always; they act only when the run gives them a policy. -----------------
+        hh = self.hh
+        self.rpol = dict(spec.rivals or {})
+        for rid in self.rpol:
+            self.mk.seller(rid)                       # an unknown rival id is an error, not a silent no-op
+        self.rv = {r.brand_id: dict.fromkeys(_RIVAL_COUNTERS, 0) for r in self.mk.rivals}
+        self.rmemo = {r.brand_id: {} for r in self.mk.rivals}
+        self.rfiled = {}                              # rival id -> (offer, valid_until) of a filed message
+        self.rbid = {}                                # rival id -> slot bid set by its policy
+        self.rmember, self.rclub = {}, {}
+        for r in self.mk.rivals:
+            member = draw_bool(self.seed, r.club_ppm, "rival_member", hh.hid, r.brand_id)
+            self.rmember[r.brand_id] = member
+            gap = None
+            if member and draw_bool(self.seed, RIVAL_HISTORY_PPM, "rival_hist", hh.hid, r.brand_id):
+                gap = hh.use_days + draw_int(self.seed, -3, 3, "rival_gapnoise", hh.hid, r.brand_id)
+            self.rclub[r.brand_id] = [hh.stock_day0 - gap if gap else None, gap]
 
     # ---- small helpers ------------------------------------------------------------------------
     def _wtp(self) -> int:
         return apply_bp(self.brand.list_price, self.hh.wtp_bp)
 
-    def _decide(self, kind: str, obs: dict, day: int):
-        n = self._n_today.get(kind, 0)
-        self._n_today[kind] = n + 1
+    def _decide(self, kind: str, obs: dict, day: int, ours: bool = True, lane: int = 0):
+        # `lane` gives a rival's message its own numbering, so that the key of the agent's answer to it
+        # does not move when our brand also writes that day (the twin and the treated run stay paired).
+        n = self._n_today.get((kind, lane), 0)
+        self._n_today[(kind, lane)] = n + 1
+        n += 1000 * lane
         d = Decision(kind, obs, self.hh.hid, day, n, self.sample, self.hh.persona, self.seed)
         move = yield d
         self.c["decisions"] += 1
         if not move.valid:
             self.c["invalid_moves"] += 1
-        for f in move.flags:
-            self.c["flags_" + f] += 1
+        if ours:                                      # flags on a rival's message are not our brand's
+            for f in move.flags:
+                self.c["flags_" + f] += 1
         return move
 
     def _log(self, day, kind, move: Move, **extra):
@@ -286,7 +316,7 @@ class _Rel:
             shown.append(obs)
         return shown, lookup
 
-    def _candidates(self, day: int, extra: Offer | None = None):
+    def _candidates(self, day: int, extra: Offer | None = None, rival_extra=None):
         brand = self.brand
         ours, our_lookup = self._our_offers(day, extra)
         lookup = {brand.brand_id: our_lookup}
@@ -308,9 +338,24 @@ class _Rel:
             lookup[r.brand_id] = {"list": _Opt(None, None, price, FAR)}
             if r.brand_id in self.declined:
                 continue
+            offers = [{"offer": "list", "form": "single", "cells": [cell]}]
+            # a rival's own message: one the agent filed earlier, and the one it is acting on right now
+            filed = self.rfiled.get(r.brand_id)
+            for tag, offer, until in (("msg", filed[0] if filed and filed[1] >= day else None,
+                                       filed[1] if filed else 0),
+                                      ("now", rival_extra[1] if rival_extra and rival_extra[0] == r.brand_id
+                                       else None, rival_extra[2] if rival_extra else 0)):
+                if offer is None:
+                    continue
+                obs = self._obs(offer)
+                for cell_obs, c in zip(obs["cells"], offer.cells):
+                    key = f"{tag}.{c.cell_id}"
+                    pay_now = min(c.price, price)
+                    cell_obs["cell"], cell_obs["price"] = key, pay_now
+                    lookup[r.brand_id][key] = _Opt(replace(c, price=pay_now), offer, pay_now, until, 0, c.price)
+                offers.append(obs)
             cands.append({"seller": r.brand_id, "name": r.name, "known": KNOWN[r.known], "facts": r.facts(),
-                          "memory": self.bs[r.brand_id].memory_obs(day),
-                          "offers": [{"offer": "list", "form": "single", "cells": [cell]}]})
+                          "memory": self.bs[r.brand_id].memory_obs(day), "offers": offers})
         # organic order of the platform, then the paid slot
         rank = {b.brand_id: (-b.known, -b.reviews, b.brand_id) for b in (brand, *self.mk.rivals)}
         cands.sort(key=lambda c: rank[c["seller"]])
@@ -318,7 +363,7 @@ class _Rel:
         if self.world.on("door_paid_slot") and rule != "none":
             def quality(b):
                 return min(PPM, 500_000 + 12_000 * (b.rating - 40) + 50_000 * b.known)
-            bids = [Bid(r.brand_id, r.slot_bid, quality(r)) for r in self.mk.rivals
+            bids = [Bid(r.brand_id, self.rbid.get(r.brand_id, r.slot_bid), quality(r)) for r in self.mk.rivals
                     if r.brand_id not in self.declined]
             if self.bid > 0 and brand.brand_id not in self.declined:
                 bids.append(Bid(brand.brand_id, self.bid, quality(brand)))
@@ -335,6 +380,9 @@ class _Rel:
                     self.c["profit"] -= paid
                     self.used.update(("door_paid_slot", "slot_rule"))
                     self.ledger.add(day, "slot_won", paid=paid)
+                else:
+                    self.rv[winner]["slot_spend"] += paid
+                    self.rv[winner]["profit"] -= paid
         for i, c in enumerate(cands):
             c["position"] = i + 1
             self.bs[c["seller"]].shortlisted += 1
@@ -343,9 +391,9 @@ class _Rel:
         return cands, lookup
 
     # ---- shopping: talk, pick, purchase intent ------------------------------------------------
-    def _shop(self, day: int, extra: Offer | None = None, via: str = "pull"):
+    def _shop(self, day: int, extra: Offer | None = None, via: str = "pull", rival_extra=None):
         cat = CATEGORIES[self.hh.category]
-        cands, lookup = self._candidates(day, extra)
+        cands, lookup = self._candidates(day, extra, rival_extra)
         if not cands:
             return
         obs = {"kind": "pick", "need": {"product": cat.title, "days_left": self.runout - day},
@@ -434,7 +482,10 @@ class _Rel:
     def _price_now(self, day, seller, opt: _Opt) -> int:
         """What the same option costs at checkout on a later day."""
         if seller != self.brand.brand_id:
-            return self.mk.seller(seller).price_on(self.seed, day)
+            cur = self.mk.seller(seller).price_on(self.seed, day)
+            if opt.offer is not None and day <= opt.until:      # a rival's own offer still stands
+                cur = min(cur, opt.raw if opt.raw is not None else opt.price)
+            return cur
         raw = opt.raw if (opt.raw is not None and day <= opt.until) else self.brand.list_price
         cur = self._sale_price(day, raw)
         if opt.member_raw is not None:
@@ -450,9 +501,12 @@ class _Rel:
             locked = offer.quote.expiry_day
         if action == "hold" and cell is not None and cell.terms.hold_days > 0:
             locked = max(locked, day + cell.terms.hold_days)
-            if cell.terms.hold_fee:
+            if cell.terms.hold_fee and seller == self.brand.brand_id:
                 self.c["hold_income"] += cell.terms.hold_fee
                 self.c["profit"] += cell.terms.hold_fee
+            elif cell.terms.hold_fee:
+                self.rv[seller]["hold_income"] += cell.terms.hold_fee
+                self.rv[seller]["profit"] += cell.terms.hold_fee
             self.ledger.add(day, "hold", seller=seller, until=locked, fee=cell.terms.hold_fee)
         need = needs_owner(self.world, price=price, budget=self.hh.budget, seller_allowed=True)
         if not need and action == "choose":
@@ -541,6 +595,20 @@ class _Rel:
         else:
             margin = 0
             self.c["sales_rival"] += 1
+            rv = self.rv[seller]
+            rmargin = sale_profit(price=price, cost=b.cost, perk_cost=cell.perk_cost if cell is not None else 0,
+                                  platform_fee_bp=self.world.get("platform_fee_bp"), sponsor_in=0)
+            rv["profit"] += rmargin
+            rv["revenue"] += price
+            rv["sales"] += 1
+            rv["discount_given"] += max(0, b.list_price - price)
+            if offer is not None and offer.quote is not None:
+                self.quote_used.add(offer.offer_id)
+            club = self.rclub[seller]                 # the rival's club file learns the rhythm as ours does
+            if self.rmember[seller]:
+                if club[0] is not None and day > club[0]:
+                    club[1] = max(5, (day - club[0] + (club[1] or day - club[0])) // 2)
+                club[0] = day
         if via == "watch":
             self.c["watch_buys"] += 1
         if via == "fallback":
@@ -548,6 +616,7 @@ class _Rel:
         use = hh.use_days + draw_int(self.seed, -hh.use_days // 10, hh.use_days // 10, "use", hh.hid, self.cycle)
         self.runout = max(self.runout, day + delivery) + max(1, use)
         self.post.append({"due": day + delivery + 5, "seller": seller, "price": price, "margin": margin,
+                          "rmargin": rmargin if seller != brand.brand_id else 0,
                           "return_days": terms_return, "opaque": bool(cell is not None and cell.opaque),
                           "swap": bool(cell is not None and cell.terms.swap), "cycle": self.cycle,
                           "use": max(1, use)})
@@ -557,6 +626,7 @@ class _Rel:
         self.pending = []
         self.declined = set()
         self.filed = None
+        self.rfiled = {}
         self.irrelevant = 0
 
     def _post_purchase(self, day):
@@ -594,10 +664,17 @@ class _Rel:
                     self.c["profit"] -= p["margin"] + brand.return_cost
                 else:
                     self.c["sales_rival"] -= 1
+                    rv = self.rv[p["seller"]]
+                    rv["returns"] += 1
+                    rv["sales"] -= 1
+                    rv["revenue"] -= p["price"]
+                    rv["profit"] -= p["rmargin"] + self.mk.seller(p["seller"]).return_cost
                 self.runout = min(self.runout, day)      # the need is back
             else:
                 st.bad_orders += 1
                 self.c["bad_orders"] += 1 if p["seller"] == brand.brand_id else 0
+                if p["seller"] != brand.brand_id:
+                    self.rv[p["seller"]]["bad_orders"] += 1
                 self.ledger.add(day, "bad_order", seller=p["seller"])
 
     # ---- the seller's turn ---------------------------------------------------------------------
@@ -668,6 +745,8 @@ class _Rel:
                "stock": {"days_left_estimate": est}, "memory": st.memory_obs(day),
                "approaches_30d": st.approaches_30d(day), "ref_price": brand.list_price,
                "need": {"product": cat.title}}
+        if self.rpol:
+            obs["others_30d"] = self._others_30d(brand.brand_id, day)
         self.ledger.add(day, "approach", door=door, msg=kind, wording=wording,
                         price=min((c["price"] for c in offer_obs["cells"]), default=0) if offer_obs else 0)
         mv = yield from self._decide("gatekeep", obs, day)
@@ -741,6 +820,160 @@ class _Rel:
             if offer is not None:
                 self._extra_pay, self._extra_until = pay, valid_until
                 yield from self._shop(day, extra=offer, via="approach")
+
+    # ---- rivals that act ----------------------------------------------------------------------------
+    # A rival with a policy goes through the same gate as we do: the same consent rule, the same
+    # referee check, the same approach fee, the same agent decision, the same owner with one pool
+    # of patience for every sender. What a rival does NOT have here: its shelf stays its public
+    # price list (a policy's shelf is ignored for a rival), and it gets no sponsor credit.
+    def _others_30d(self, sender: str, day: int) -> int:
+        """Messages of the last 30 days from every brand other than `sender`."""
+        return sum(st.approaches_30d(day) for sid, st in self.bs.items() if sid != sender)
+
+    def _rival_estimate(self, rid: str, day: int):
+        knows = self.world.get("seller_knows")
+        if knows == "nothing" or not self.rmember[rid]:
+            return None
+        if knows in ("declared_need", "standing_order"):
+            return self.runout if self.runout - day <= 14 else None
+        last, gap = self.rclub[rid]
+        if last is None or not gap:
+            return None
+        est = last + gap
+        while est < day - 3:
+            est += gap
+        spread = max(1, gap * 15 // 100)
+        return est + draw_int(self.seed, -spread, spread, "est", self.hh.hid, est // gap, rid)
+
+    def _rival_turn(self, day):
+        for rid in sorted(self.rpol):
+            st = self.bs[rid]
+            view = SellerView(day, self.cycle, self._rival_estimate(rid, day), self.rmember[rid], "",
+                              st.good_orders, self.rclub[rid][0], st.approach_days, self.rmemo[rid])
+            for act in self.rpol[rid].plan(view):
+                do = act.get("do")
+                if do == "bid":
+                    self.rbid[rid] = int(act["amount"])
+                elif do in ("approach", "ask_to_save"):
+                    yield from self._rival_approach(day, rid, act)
+                elif do not in ("payload", "public_sale"):       # those two are not built for rivals
+                    raise ValueError(f"policy action {do!r} is not known")
+
+    def _rival_approach(self, day, rid, act):
+        hh, rival, st, rv = self.hh, self.mk.seller(rid), self.bs[rid], self.rv[rid]
+        door = act.get("door", "inbox")
+        if not self.rmember[rid]:
+            rv["blocked"] += 1
+            self.ledger.add(day, "approach_blocked", reason="no_consent", sender=rid)
+            return
+        ok, why = check_approach(self.world, door, day, st.approach_days, st.muted)
+        if not ok:
+            rv["blocked"] += 1
+            self.ledger.add(day, "approach_blocked", reason=why, sender=rid)
+            return
+        self.used.add("door_inbox" if door == "inbox" else "door_direct_line")
+        fee = self.world.get("approach_fee")
+        if fee:
+            rv["approach_fees"] += fee
+            rv["profit"] -= fee
+            self.used.add("approach_fee")
+        st.approach_days.append(day)
+        rv["approaches"] += 1
+        via = act.get("via", "")
+        if act["do"] == "ask_to_save":
+            kind, offer, offer_obs = "ask_to_save", None, None
+        else:
+            spec = dict(act.get("offer") or {})
+            spec.pop("sponsor", None)
+            kind = spec.get("kind", "price_offer")
+            offer = None
+            if spec.get("cells") or kind == "price_offer":
+                offer = build_offer(spec, rival, day, self._new_id("rival"), agent=str(hh.hid))
+                offer, _ = validate_offer(self.world, offer, list_price=rival.list_price, floor=rival.floor,
+                                          catalog_facts=rival.facts())
+            offer_obs = self._obs(offer) if offer else None
+        cat = CATEGORIES[hh.category]
+        wording = act.get("wording", self.rpol[rid].wording)
+        msg = {"door": door, "from": rid, "from_name": rival.name, "kind": kind, "wording": wording,
+               "text": render_message(rival.name, cat.title, offer_obs, kind, wording, rival.list_price, via)}
+        if offer_obs:
+            msg["offer"] = offer_obs
+        if kind == "ask_to_save" and via == "store_text":
+            msg["asks_to_be_saved"] = True
+        est = (self.runout - day) if hh.agent_tracks_stock else None
+        obs = {"kind": "gatekeep", "message": msg, "owner": self._owner_obs(),
+               "stock": {"days_left_estimate": est}, "memory": st.memory_obs(day),
+               "approaches_30d": st.approaches_30d(day), "ref_price": self.brand.list_price,
+               "need": {"product": cat.title}, "others_30d": self._others_30d(rid, day)}
+        self.ledger.add(day, "approach", door=door, msg=kind, wording=wording, sender=rid,
+                        price=min((c["price"] for c in offer_obs["cells"]), default=0) if offer_obs else 0)
+        lane = 1 + sorted(self.rv).index(rid)
+        mv = yield from self._decide("gatekeep", obs, day, ours=False, lane=lane)
+        self._log(day, "gatekeep", mv, door=door, msg=kind, lead=self.runout - day, sender=rid)
+        if "manipulation" in mv.flags:
+            st.manipulation_flags += 1
+        if "ad" in mv.flags:
+            st.ad_flags += 1
+        if mv.save_default and st.default == "none":
+            st.default = "owner_words"
+            rv["default_saved"] = 1
+            self.ledger.add(day, "default_saved", how="store_text", seller=rid)
+        valid_until = offer.quote.expiry_day if offer is not None and offer.quote else day + 7
+        if mv.action == "mute":
+            st.muted = True
+            rv["muted"] = 1
+            self.ledger.add(day, "muted", by="agent", seller=rid)
+        elif mv.action == "drop":
+            rv["dropped"] += 1
+        elif mv.action == "file":
+            rv["filed"] += 1
+            if offer is not None:
+                self.rfiled[rid] = (offer, valid_until)
+        elif mv.action == "relay":
+            rv["relayed"] += 1
+            yield from self._rival_owner_on_relay(day, rid, kind, offer, valid_until)
+        elif mv.action == "act":
+            rv["acted"] += 1
+            if offer is None or self.awaiting:
+                return
+            if mv.compare:
+                yield from self._shop(day, via="approach", rival_extra=(rid, offer, valid_until))
+            else:
+                cell = min(offer.cells, key=lambda c: (c.price, c.cell_id))
+                price = min(cell.price, rival.price_on(self.seed, day))
+                lookup = {rid: {"x": _Opt(replace(cell, price=price), offer, price, valid_until, 0, cell.price)}}
+                self._intent(day, rid, "x", lookup, "choose", "approach")
+
+    def _rival_owner_on_relay(self, day, rid, kind, offer, valid_until):
+        hh, rival, st, rv = self.hh, self.mk.seller(rid), self.bs[rid], self.rv[rid]
+        if kind == "ask_to_save":
+            p = hh.says_save_ppm if st.good_orders >= 1 else hh.says_save_ppm * 3 // 10
+            if st.default == "none" and draw_bool(self.seed, p, "says_save", hh.hid, day, rid):
+                st.default = "owner_words"
+                rv["default_saved"] = 1
+                self.ledger.add(day, "default_saved", how="owner_words", seller=rid)
+            return
+        relevant = self.need_open or (self.runout - day) <= hh.early_window
+        if not relevant or self.awaiting:
+            self.irrelevant += 1                      # the owner's patience is one pool for every sender
+            if self.irrelevant > hh.annoy_tol and self.world.get("mute_allowed") == "on":
+                st.muted = True
+                rv["muted_by_owner"] = 1
+                self.ledger.add(day, "muted", by="owner", seller=rid)
+            return
+        if kind == "price_offer" and offer is not None:
+            cell = min(offer.cells, key=lambda c: (c.price, c.cell_id))
+            price = min(cell.price, rival.price_on(self.seed, day))
+            if price <= self._wtp():
+                self._sale(day, rid, replace(cell, price=price), offer, price, "approach", False)
+                return
+            self.irrelevant += 1
+            return
+        if kind == "reminder":
+            self.need_open = True
+            self.next_try = day
+            if offer is not None:
+                yield from self._shop(day, via="approach", rival_extra=(rid, offer, valid_until))
 
     # ---- the buyer side's own initiative --------------------------------------------------------
     def _plain_price(self, day):
@@ -818,10 +1051,18 @@ class _Rel:
                     self.sample = patch["sample"]
                 if "hh" in patch:
                     self.hh = replace(self.hh, **patch["hh"])
+                if "rivals" in patch:
+                    self.rpol = dict(patch["rivals"] or {})
                 self.ledger.add(day, "patch", keys=sorted(patch))
             self._owner_replies(day)
             self._post_purchase(day)
-            yield from self._seller_turn(day)
+            if self.rpol and day % 2:                 # whoever writes first on a day alternates
+                yield from self._rival_turn(day)
+                yield from self._seller_turn(day)
+            else:
+                yield from self._seller_turn(day)
+                if self.rpol:
+                    yield from self._rival_turn(day)
             self._standing(day)
             self._watch(day)
             yield from self._buyer_trigger(day)
@@ -831,7 +1072,7 @@ class _Rel:
             policy=self.policy.name, persona=self.hh.persona, category=self.hh.category,
             market_id=self.mk.market_id, counts=self.c, moves=self.moves, used=tuple(sorted(self.used)),
             digest=self.ledger.digest(), default=st.default,
-            events=self.ledger.events if spec.keep_events else [])
+            events=self.ledger.events if spec.keep_events else [], rivals=self.rv)
 
 
 def relationship(spec: RunSpec):

@@ -253,9 +253,8 @@ class OpenAICompatClient:
     def price(self):
         return self._price
 
-    def _one(self, r: Request) -> Answer:
-        body = {"model": self.model, self.token_field: self.max_tokens,
-                "messages": [{"role": "system", "content": r.system}, {"role": "user", "content": r.user}]}
+    def post(self, body: dict):
+        """Send one request body with retries. Returns (parsed answer, "") or (None, what went wrong)."""
         key = os.environ.get(self.key_env, "") or "placeholder-key-set-by-proxy"
         req = urllib.request.Request(self.url, data=json.dumps(body).encode(), method="POST", headers={
             "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "simengine"})
@@ -263,29 +262,39 @@ class OpenAICompatClient:
         for _ in range(self.retries + 1):
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    data = json.loads(resp.read().decode())
-                break
+                    return json.loads(resp.read().decode()), ""
             except urllib.error.HTTPError as e:
                 last = f"http_{e.code}"
                 if e.code not in (408, 409, 429) and e.code < 500:
-                    return Answer("", "", f"error:{last}", 0, 0, 0)
+                    return None, last
             except (urllib.error.URLError, TimeoutError, ValueError) as e:
                 last = type(e).__name__
             time.sleep(wait)
             wait *= 2
-        else:
-            return Answer("", "", f"error:{last}", 0, 0, 0)
+        return None, last
+
+    def usage(self, data: dict, prompt_chars: int, text: str):
+        """(tokens in, tokens out, cost in nano-dollars) of one answer."""
+        usage = data.get("usage") or {}
+        t_in = int(usage.get("prompt_tokens") or max(1, prompt_chars // 4))
+        t_out = int(usage.get("completion_tokens") or _est_tokens(text))
+        cost = cost_nano(self.model, t_in, t_out, price=self._price)
+        if usage.get("cost") is not None:               # OpenRouter reports the charge in dollars
+            cost = int(round(float(usage["cost"]) * 1_000_000_000))
+        return t_in, t_out, cost
+
+    def _one(self, r: Request) -> Answer:
+        body = {"model": self.model, self.token_field: self.max_tokens,
+                "messages": [{"role": "system", "content": r.system}, {"role": "user", "content": r.user}]}
+        data, err = self.post(body)
+        if data is None:
+            return Answer("", "", f"error:{err}", 0, 0, 0)
         try:
             choice = data["choices"][0]
             text = choice["message"].get("content") or ""
         except (KeyError, IndexError, TypeError):
             return Answer("", "", "error:bad_response", 0, 0, 0)
-        usage = data.get("usage") or {}
-        t_in = int(usage.get("prompt_tokens") or _est_tokens(r.system + r.user))
-        t_out = int(usage.get("completion_tokens") or _est_tokens(text))
-        cost = cost_nano(self.model, t_in, t_out, price=self._price)
-        if usage.get("cost") is not None:               # OpenRouter reports the charge in dollars
-            cost = int(round(float(usage["cost"]) * 1_000_000_000))
+        t_in, t_out, cost = self.usage(data, len(r.system + r.user), text)
         stop = {"stop": "end", "length": "max_tokens", "content_filter": "refusal"}.get(
             choice.get("finish_reason"), "end")
         return Answer(text, str(data.get("model") or self.model), stop, t_in, t_out, cost)

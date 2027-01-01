@@ -42,6 +42,7 @@ class Rival(Brand):
     promo_bp: int = 0         # depth of the promotion
     slot_bid: int = 0         # what it bids for a paid slot
     reacts_ppm: int = 0       # chance it matches a quote it is shown (future worlds)
+    club_ppm: int = 0         # share of households in the rival's own club (whom it may write to)
 
     def price_on(self, seed: int, day: int) -> int:
         """Public price on a day. Promotions come in weeks so that the path is plausible."""
@@ -102,11 +103,11 @@ def make_market(seed: int, category: str, market_id: int = 0) -> Market:
                 discounted(c.list_price, -gap_big), c.cost, c.cost, c.rating - 1, c.reviews * 6,
                 c.return_days, max(1, c.delivery_days - 1), "", 2, c.return_cost,
                 promo_ppm=120_000, promo_bp=1000, slot_bid=draw_int(seed, 40, 90, *k, "bid_big"),
-                reacts_ppm=600_000)
+                reacts_ppm=600_000, club_ppm=600_000)
     cheap = Rival("rival_cheap", _CHEAP_NAMES[draw_int(seed, 0, 2, *k, "cheap")], category,
                   discounted(c.list_price, -gap_cheap), c.cost, c.cost, c.rating - 5, max(50, c.reviews // 3),
                   14, c.delivery_days + 3, "", 1, c.return_cost,
                   promo_ppm=60_000, promo_bp=700, slot_bid=draw_int(seed, 10, 40, *k, "bid_cheap"),
-                  reacts_ppm=200_000)
+                  reacts_ppm=200_000, club_ppm=300_000)
     sponsors = tuple(Sponsor(*s) for s in _SPONSORS)
     return Market(market_id, brand, (big, cheap), sponsors)

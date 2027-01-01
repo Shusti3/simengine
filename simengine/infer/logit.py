@@ -59,7 +59,17 @@ def logit_fit(X, y, l2: float = 1e-4, iters: int = 50):
 
 
 def _ratio_ci(b, cov, i, j):
-    """-b[i]/b[j] with a delta-method 95% interval."""
+    """-b[i]/b[j] with a delta-method 95% interval.
+
+    Raises ValueError when the denominator cannot be told from zero (its own 95% interval includes
+    zero): the price made no difference to the choices in these rows, for example an agent that always
+    picks the same seller. A ratio over such a denominator is not a number worth printing: it can be
+    astronomically large with an interval that contains everything, and a check that asks "is the truth
+    inside the interval" would then pass for the wrong reason. Callers report that instead of a number.
+    """
+    if not math.isfinite(b[j]) or b[j] * b[j] <= Z95 * Z95 * max(cov[j][j], 0.0):
+        raise ValueError("the price made no difference to the choices in these rows, so nothing can be "
+                         "expressed as an amount of price")
     r = -b[i] / b[j]
     var = (cov[i][i] + r * r * cov[j][j] + 2 * r * cov[i][j]) / (b[j] * b[j])
     half = Z95 * math.sqrt(max(var, 0.0))

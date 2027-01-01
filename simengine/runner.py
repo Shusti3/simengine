@@ -8,7 +8,7 @@ from . import __version__
 from .actors.seller import Silent, load_playbook
 from .driver import Recording, ScriptedBackend, run_many
 from .engine import RunSpec
-from .experiments import REGISTRY, Ctx
+from .experiments import REGISTRY, Check, Ctx, Outcome
 from .llm import AnswerStore, MockClient, ModelBackend, PanelBackend, make_client
 from .llm.backend import SpendCapReached
 from .llm.pricing import NANO, dollars
@@ -29,10 +29,52 @@ def make_backend(agent: str = "scripted", *, store: str = ":memory:", cap_dollar
     `scripted`                 scripted personas, free and instant
     `stand-in`                 the same personas behind the model path (prompt, parse, store)
     `provider:model[,...]`     one or several real models; each is its own audience
+    `calibrated:<file>`        scripted agents drawn from a fitted posterior (see simengine.calibrate)
+    `surrogate:<file>`         a trained student of recorded answers (see simengine.surrogate)
+    `sandbox:<any of the above>[@K]`   the same agent, but it has to use a mock store and inbox through
+                               tools; a harness browses for it and opens the first K products (all
+                               when @K is left out). See simengine.sandbox.
+    `sandbox-tools:<provider:model | stand-in>`   the model drives the tools itself
     Returns (backend, personas, planted).
     """
+    if agent.startswith("sandbox-tools:"):
+        from .sandbox import SandboxBackend, ToolAgent
+        spec = agent.split(":", 1)[1]
+        if spec in ("stand-in", "mock"):
+            return SandboxBackend(ToolAgent(MockClient(), AnswerStore(store))), SCRIPTED, True
+        if cap_dollars is None and not offline:
+            raise ValueError("a run on real models needs a spend cap: pass --cap DOLLARS")
+        kw = dict(client_kw)
+        kw.pop("batch", None)                         # a conversation with tools cannot go through a batch
+        if not spec.startswith("anthropic:"):
+            kw.pop("effort", None)
+        tool_agent = ToolAgent(make_client(spec, **kw), AnswerStore(store),
+                               cap_nano=0 if offline else int(cap_dollars * NANO))
+        return SandboxBackend(tool_agent), (spec,), False
+    if agent.startswith("sandbox:"):
+        from .sandbox import Browser, SandboxBackend
+        inner, _, depth = agent.split(":", 1)[1].rpartition("@")
+        if not inner or not depth.isdigit():
+            inner, depth = agent.split(":", 1)[1], ""
+        brain, personas, planted = make_backend(inner, store=store, cap_dollars=cap_dollars, offline=offline,
+                                                **client_kw)
+        return SandboxBackend(Browser(brain, int(depth) if depth else None)), personas, planted
     if agent == "scripted":
         return ScriptedBackend(), SCRIPTED, True
+    if agent.startswith("calibrated:"):
+        from .calibrate import Posterior
+        post = Posterior.load(agent.split(":", 1)[1])
+        worlds = post.worlds(6)
+        backend = ScriptedBackend(worlds)
+        backend.name = "calibrated"
+        backend.evidence = (f"Lab (scripted agents fitted to the answers of {post.agent or 'an agent'} on "
+                            f"{post.probes} probes; a rehearsal on a fitted stand-in, not a measurement of "
+                            "that agent)")
+        return backend, tuple(worlds), False
+    if agent.startswith("surrogate:"):
+        from .surrogate import Surrogate, SurrogateBackend
+        student = Surrogate.load(agent.split(":", 1)[1])
+        return SurrogateBackend(student), student.agents(), False
     st = AnswerStore(store)
     if agent in ("stand-in", "mock"):
         return ModelBackend(MockClient(), st), SCRIPTED, True
@@ -58,8 +100,8 @@ def _cost(backend) -> str:
         stats = getattr(b, "stats", None)
         if not stats:
             return ""
-        total += stats["cost_nano"]
-        unknown += stats["cost_unknown"]
+        total += stats.get("cost_nano", 0)
+        unknown += stats.get("cost_unknown", 0)
     if total == 0 and unknown == 0:
         return ""
     return dollars(total) + (f" plus {unknown} answers with no known price" if unknown else "")
@@ -108,6 +150,17 @@ def life(seed: int, hid: int, category: str, world_name: str, policy, backend, h
             + "\n".join(lines(b)))
 
 
+def _not_computable(e: Exception) -> Outcome:
+    """An experiment whose estimate does not exist for these answers. It fails its own check with the
+    reason; the experiments after it still run, so one degenerate estimate never costs a paid run."""
+    return Outcome(
+        how="This experiment could not be computed from the answers of this agent.",
+        checks=[Check("the experiment could be computed from these answers", False, f"{type(e).__name__}: {e}")],
+        notes=["The answers left nothing to estimate here. The usual cause: the choice never changed with "
+               "what the experiment varies, for example an agent that sees a single product. The other "
+               "experiments are not affected."])
+
+
 def run_experiments(keys, *, agent: str = "scripted", n: int = 600, seed: int = 20270101,
                     category: str = "whey_protein", horizon: int = 180, store: str = ":memory:",
                     cap_dollars: float | None = None, offline: bool = False, progress=None, **client_kw) -> dict:
@@ -126,6 +179,12 @@ def run_experiments(keys, *, agent: str = "scripted", n: int = 600, seed: int = 
             # Everything paid for is in the store, so the same command with a higher cap resumes for free.
             stopped = f"{key} did not finish and the experiments after it did not start. {e}"
             break
+        except ArithmeticError as e:
+            outcome = _not_computable(e)
+        except ValueError as e:
+            if "no difference to the choices" not in str(e):
+                raise
+            outcome = _not_computable(e)
         d = outcome_to_dict(entry, outcome, time.time() - t0)
         out.append(d)
         if progress:

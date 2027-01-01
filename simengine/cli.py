@@ -47,7 +47,9 @@ def _print_tables(d: dict) -> None:
 
 def _agent_args(p):
     p.add_argument("--agent", default="scripted",
-                   help="scripted | stand-in | provider:model[,provider:model...] (anthropic, openrouter, openai, xai)")
+                   help="scripted | stand-in | provider:model[,provider:model...] (anthropic, openrouter, openai, xai) "
+                        "| calibrated:<posterior file> | surrogate:<student file> "
+                        "| sandbox:<any of these>[@K] | sandbox-tools:<provider:model>")
     p.add_argument("--n", type=int, default=600, help="households per arm (one-decision experiments scale from it)")
     p.add_argument("--seed", type=int, default=20270101)
     p.add_argument("--category", default="whey_protein")
@@ -198,6 +200,187 @@ def cmd_check_model(args) -> int:
     return 0 if mv.valid else 1
 
 
+def cmd_calibrate(args) -> int:
+    """Fit the scripted agents to answered probes and save the cloud of plausible agents."""
+    from .actors.scripted import PERSONAS
+    from .calibrate import answer, design, fit, load, save, score, usual_answer_score
+    from .llm.backend import SpendCapReached
+    from .runner import make_backend
+    if args.probes_file:
+        probes = [p for p in load(args.probes_file) if p.move is not None]
+        agent = probes[0].decision.persona if probes else ""
+    else:
+        backend, personas, _ = make_backend(args.agent, store=args.store, cap_dollars=args.cap,
+                                            offline=args.offline, **_client_kw(args))
+        agent = personas[0]
+        try:
+            probes = answer(design(args.probes, agent=agent, seed=args.seed, category=args.category), backend)
+        except SpendCapReached as e:
+            print(f"STOPPED: {e}", file=sys.stderr)
+            return 2
+        save(probes, args.out + ".probes.jsonl")
+        print(f"{len(probes)} answered probes written to {args.out}.probes.jsonl")
+    cut = len(probes) * 3 // 4
+    post = fit(probes[:cut], seed=args.seed, agent=agent)
+    post.save(args.out)
+    print(f"\nagent: {agent}   probes fitted: {post.probes}   held back for the score: {len(probes) - cut}")
+    print(f"{'weight':16} {'fitted':>8}  95% range of plausible agents")
+    for i, f in enumerate(post.fields):
+        lo, hi = post.interval(i)
+        print(f"{f[0]:16} {post.point[i]:>8.0f}  {lo:.0f} to {hi:.0f}")
+    held = probes[cut:]
+    if held:
+        rows = (("the fitted agent", score(post.persona(), held)),
+                ("the range of plausible agents", score(list(post.worlds(4, seed=args.seed).values()), held)),
+                ("the default agent, not fitted", score(PERSONAS["calc"], held)),
+                ("always the usual answer", usual_answer_score(held)))
+        print("\naccuracy score on the probes held back (typical chance given to the real answer):")
+        for name, sc in rows:
+            print(f"  {name:32} {100 * sc['typical_chance']:.0f}%   log loss {sc['log_loss']:.3f}")
+    print(f"\nwrote {args.out}. Use it with:  python -m simengine run all --agent calibrated:{args.out}")
+    return 0
+
+
+def cmd_surrogate(args) -> int:
+    """Record an agent on whole lives, train a cheap student on the record and save it."""
+    from .actors.seller import Silent, load_playbook
+    from .driver import run_many
+    from .engine import RunSpec
+    from .llm.backend import SpendCapReached
+    from .runner import make_backend
+    from .surrogate import Surrogate, Tape
+    from .world import make_household, make_market
+    backend, personas, _ = make_backend(args.agent, store=args.store, cap_dollars=args.cap, offline=args.offline,
+                                        **_client_kw(args))
+    world, policy = load_world(args.world), load_playbook(args.playbook)
+    mks = [make_market(args.seed, args.category, m) for m in range(3)]
+    pop = [(make_household(args.seed, 50_000 + i, args.category, personas=personas, sponsors=mks[i % 3].sponsors),
+            mks[i % 3]) for i in range(args.n)]
+    tape = Tape(backend)
+    specs = [RunSpec(hh, mk, world, pol, args.seed, args.horizon) for hh, mk in pop for pol in (policy, Silent())]
+    try:
+        run_many(specs, tape)
+    except SpendCapReached as e:
+        print(f"STOPPED: {e}. Training on the {len(tape.pairs)} answers recorded so far.", file=sys.stderr)
+    train = [(d, m) for d, m in tape.pairs if d.hid % 4 != 0]
+    held = [(d, m) for d, m in tape.pairs if d.hid % 4 == 0]
+    if not train:
+        print("nothing was recorded", file=sys.stderr)
+        return 2
+    student = Surrogate().fit(train, seed=args.seed)
+    student.save(args.out)
+    print(f"{len(tape.pairs):,} recorded answers; trained on {len(train):,}, scored on {len(held):,}")
+    print(f"{'decision':10} {'scored on':>10} {'same answer as the teacher':>27} {'always the usual answer':>24}")
+    for kind, row in sorted(student.fidelity(held).items()):
+        print(f"{kind:10} {row['n']:>10,} {100 * row['agree']:>26.0f}% {100 * row['usual_answer']:>23.0f}%")
+    print(f"\nwrote {args.out}. Use it with:  python -m simengine run all --agent surrogate:{args.out}")
+    print("A number from a student counts only after the correction with real answers (experiment S1).")
+    return 0
+
+
+def cmd_evolve(args) -> int:
+    """Search for a playbook, score the finalists on members the search never saw, and save the best."""
+    from .actors.seller import load_playbook
+    from .evolve import SEED_PLAYBOOK, Arena, ModelProposer, search
+    from .llm import make_client
+    from .llm.backend import SpendCapReached
+    from .money import fmt
+    from .runner import make_backend
+    from .world import make_household, make_market
+    backend, personas, _ = make_backend(args.agent, store=args.store, cap_dollars=args.cap, offline=args.offline,
+                                        **_client_kw(args))
+    world = load_world(args.world)
+    mks = [make_market(args.seed, args.category, m) for m in range(3)]
+    pop = [(make_household(args.seed, i, args.category, personas=personas, sponsors=mks[i % 3].sponsors),
+            mks[i % 3]) for i in range(2 * args.n)]
+    train = Arena(pop[:args.n], world, backend, args.seed, args.horizon, mute_cost=args.mute_cost)
+    held = Arena(pop[args.n:], world, backend, args.seed, args.horizon, mute_cost=args.mute_cost)
+    starts = [SEED_PLAYBOOK] + [load_playbook(name).data for name in args.start]
+    proposer = None
+    if args.proposer:
+        if args.proposer_cap is None:
+            raise SystemExit("a language model as proposer needs --proposer-cap DOLLARS")
+        priced = {k: v for k, v in _client_kw(args).items() if k != "batch"}   # one request a generation: no batch
+        try:
+            proposer = ModelProposer(make_client(args.proposer, **priced),
+                                     cap_nano=int(args.proposer_cap * 1_000_000_000), seed=args.seed)
+        except ValueError as e:
+            raise SystemExit(str(e))
+    try:
+        res = search(train, generations=args.generations, children=args.children, starts=starts, seed=args.seed,
+                     proposer=proposer,
+                     on_generation=lambda h: print(f"generation {h[0]}: best score {fmt(int(h[1]))}, "
+                                                   f"{h[2]} styles, {h[3]} playbooks run"))
+    except SpendCapReached as e:
+        print(f"STOPPED: {e}", file=sys.stderr)
+        return 2
+    print(f"\n{'style':44} {'score':>8} {'added profit':>13} {'muted per 100':>14}")
+    for cell, sc in sorted(res.archive.items(), key=lambda x: -x[1].fitness):
+        print(f"{cell[0] + ', ' + cell[1]:44} {fmt(int(sc.fitness)):>8} {fmt(int(sc.gain)):>13} {100 * sc.muted:>14.1f}")
+    unseen = held.score(res.best.playbook)
+    print(f"\nthe best playbook on {args.n} members the search never saw: score {fmt(int(unseen.fitness))}, "
+          f"added profit per member {fmt(int(unseen.gain))} (95% interval {fmt(int(unseen.low))} to "
+          f"{fmt(int(unseen.high))}); on the training members its score was {fmt(int(res.best.fitness))}")
+    if proposer is not None:
+        print("the model as proposer:", proposer.stats)
+    if res.rejected:
+        print(f"{len(res.rejected)} proposals failed validation and were never run; first reason: {res.rejected[0][1]}")
+    best = dict(res.best.playbook, name=args.name, note=f"found by a search in {world.name}; last change: {res.best.note}")
+    with open(args.out, "w", encoding="utf-8") as fh:
+        json.dump(best, fh, indent=1, sort_keys=True)
+    print(f"wrote {args.out}. See one member's life under it:  python -m simengine life --playbook {args.out}")
+    return 0
+
+
+def cmd_sandbox(args) -> int:
+    """Show one decision of a member's life as a sandbox session, or serve it over local HTTP."""
+    from .actors.seller import Silent, load_playbook
+    from .driver import ScriptedBackend
+    from .engine import RunSpec, relationship
+    from .sandbox import Browser, Session, first_message
+    from .sandbox.http import serve
+    from .world import make_household, make_market
+    mk = make_market(args.seed, args.category, 0)
+    hh = make_household(args.seed, args.hid, args.category, sponsors=mk.sponsors)
+    policy = load_playbook(args.playbook) if args.playbook != "silent" else Silent()
+    gen = relationship(RunSpec(hh, mk, load_world(args.world), policy, args.seed, args.horizon))
+    scripted, decision = ScriptedBackend(), None
+    try:
+        d = next(gen)
+        while d.kind != args.kind:
+            d = gen.send(scripted.decide([d])[0])
+        decision = d
+    except StopIteration:
+        pass
+    if decision is None:
+        print(f"household {args.hid} meets no \"{args.kind}\" decision in {args.horizon} days of {args.world} "
+              f"under the playbook {args.playbook}; try another --hid", file=sys.stderr)
+        return 1
+    session = Session(decision, args.page_size)
+    print(f"Household {args.hid}, day {decision.day}, a \"{args.kind}\" decision in {args.world}.\n")
+    print(first_message(session))
+    print("\nTools: " + ", ".join(t.name + ("*" if t.ends else "") for t in session.tools)
+          + "\n(* ends the turn)\n")
+    if args.serve:
+        server, url = serve(session, port=args.port)
+        print(f"Serving this one session at {url}  (local machine only; Ctrl-C to stop)")
+        print(f"  start with: GET {url}/briefing")
+        try:
+            import time
+            while not session.done:
+                time.sleep(0.2)
+        except KeyboardInterrupt:
+            pass
+        server.shutdown()
+    else:
+        Browser(scripted, args.open_first).run([session])
+        print("What a scripted agent does here (a demonstration of the tools, not a finding):")
+    for name, a, ok in session.trace:
+        print(f"  {name}({json.dumps(a, sort_keys=True)})" + ("" if ok else "   -> refused"))
+    print("\nThe move the engine receives:", session.result().to_dict())
+    return 0
+
+
 def cmd_docs(args) -> int:
     from .docgen import write
     print("wrote", write(args.out))
@@ -246,6 +429,46 @@ def main(argv=None) -> int:
     p.add_argument("--price-in", type=float, help="dollars per million input tokens")
     p.add_argument("--price-out", type=float, help="dollars per million output tokens")
     p.set_defaults(fn=cmd_check_model)
+    p = sub.add_parser("calibrate", help="fit the scripted agents to answered probes; writes a posterior file")
+    _agent_args(p)
+    p.add_argument("--probes", type=int, default=540,
+                   help="situations to ask the agent; three quarters go to the fit (use at least 540: with "
+                        "about 150 fitted probes the fit is not reliably better than the unfitted default)")
+    p.add_argument("--probes-file", help="answered probes from elsewhere (JSON lines); nothing is asked")
+    p.add_argument("--out", default="posterior.json")
+    p.set_defaults(fn=cmd_calibrate)
+    p = sub.add_parser("surrogate", help="record an agent on whole lives and train a cheap student of it")
+    _agent_args(p)
+    p.add_argument("--world", default="today_gemini")
+    p.add_argument("--playbook", default="club_proactive_v1")
+    p.add_argument("--out", default="student.json")
+    p.set_defaults(fn=cmd_surrogate)
+    p = sub.add_parser("evolve", help="search for a playbook against the twins; writes the best one as a file")
+    _agent_args(p)
+    p.set_defaults(n=150)
+    p.add_argument("--world", default="today_gemini")
+    p.add_argument("--generations", type=int, default=6)
+    p.add_argument("--children", type=int, default=6, help="playbooks proposed per generation")
+    p.add_argument("--start", action="append", default=[], help="a playbook to start from (name or file); repeatable")
+    p.add_argument("--mute-cost", type=int, default=400, help="charge per muted member, minor units")
+    p.add_argument("--proposer", help="provider:model that writes the proposals (default: seeded changes)")
+    p.add_argument("--proposer-cap", type=float, help="spend cap in dollars for the proposing model")
+    p.add_argument("--name", default="found")
+    p.add_argument("--out", default="found_playbook.json")
+    p.set_defaults(fn=cmd_evolve)
+    p = sub.add_parser("sandbox", help="one decision as a mock store or inbox: show it, or serve it over HTTP")
+    p.add_argument("--world", default="today_gemini")
+    p.add_argument("--hid", type=int, default=3)
+    p.add_argument("--kind", default="pick", choices=["pick", "talk", "gatekeep"])
+    p.add_argument("--playbook", default="club_proactive_v1", help="a playbook name, or silent")
+    p.add_argument("--page-size", type=int, default=None, help="products per page of the catalog search")
+    p.add_argument("--open-first", type=int, default=None, help="the demonstration agent opens only the first K")
+    p.add_argument("--serve", action="store_true", help="serve the session on 127.0.0.1 until the turn ends")
+    p.add_argument("--port", type=int, default=8808)
+    p.add_argument("--seed", type=int, default=20270101)
+    p.add_argument("--category", default="whey_protein")
+    p.add_argument("--horizon", type=int, default=180)
+    p.set_defaults(fn=cmd_sandbox)
     p = sub.add_parser("docs", help="rewrite docs/REFERENCE.md from the code")
     p.add_argument("--out", default=os.path.join("docs", "REFERENCE.md"))
     p.set_defaults(fn=cmd_docs)

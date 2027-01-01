@@ -41,7 +41,17 @@ def _equivalents(ctx, rows_by, levers, planted_of, extra=("first",), slack: floa
     rows, series, checks = [], [], []
     for persona in ctx.personas:
         data = rows_by[persona]
-        fit = price_equivalents(data, list(levers), extra=list(extra))
+        try:
+            fit = price_equivalents(data, list(levers), extra=list(extra))
+        except ValueError:
+            # The price did not move this agent's picks, so a lever has no price equivalent here. Say so;
+            # with planted truth that is a failed recovery, never a silent pass.
+            rows.append([persona, "every lever", "not measurable", "the price made no difference to the picks"]
+                        + (["", "MISSED"] if ctx.planted else []))
+            if ctx.planted:
+                checks.append(Check(f"{persona}: the levers can be priced", False,
+                                    "the price made no difference to this agent's picks"))
+            continue
         pts = []
         for lev in levers:
             est, lo, hi = fit[lev]

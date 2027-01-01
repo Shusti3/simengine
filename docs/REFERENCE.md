@@ -114,7 +114,7 @@ A playbook is the seller's policy over time, as a file in `simengine/playbooks/`
 
 ## Experiments
 
-22 experiments. Run one with `python -m simengine run <key>` (a prefix such as `E1` is enough), or all of them with `run all`.
+30 experiments. Run one with `python -m simengine run <key>` (a prefix such as `E1` is enough), or all of them with `run all`.
 
 ### One decision
 
@@ -156,6 +156,29 @@ A playbook is the seller's policy over time, as a file in `simengine/playbooks/`
 | Key | Title | The question it answers |
 |---|---|---|
 | `I1_patterns` | Reading the moves | Can the agent's early moves tell who will buy from us later? Which kinds of relationship exist, and what explains the gain? A pattern found here is only a lead: the fork at the end is what tests it. |
+
+### Learning
+
+| Key | Title | The question it answers |
+|---|---|---|
+| `K1_calibrate` | Fitting the engine to observed answers, with an accuracy score | Given answers that an agent really gave to fixed situations, can the engine's own agents be fitted to them, how sure is the fit, and how well does the fitted engine predict answers it was not shown? |
+| `M1_whom` | Whom to approach, learned from the twins | Every member has a twin, so the effect of a playbook on each single member is known. Where is that effect large, where is it zero, and how much does a short rule earn when it may use only what a seller really knows? |
+| `M2_holdout` | What a brand's own holdout test can prove | A real brand has no twins. It keeps a random holdout group and compares means. Is that estimate right on average, does its interval hold, and how many members does the brand need before the added profit shows? |
+| `S1_surrogate` | A cheap student, kept honest by a few real answers | A real model is paid per decision. Can a small model trained on its recorded answers stand in for it, and can many cheap runs plus a few real ones give a number with an interval that still holds? |
+| `V1_evolve` | Playbooks written by a search | Can the engine invent a playbook on its own: propose changes, score each candidate against the twins, keep the best of each style? And does what it finds still win on members it never saw? |
+
+### Rivals
+
+| Key | Title | The question it answers |
+|---|---|---|
+| `G1_rivals` | When the rivals reach out too | Our playbook was measured against rivals that only hold a price list. What is left of its advantage when the biggest rival writes to its own members too, and where does the game settle: does everyone end up writing, and does the agent mute everyone? |
+| `G2_arms_race` | An arms race of playbooks | If the rival looks for its best playbook against ours, and we then look for ours against theirs, where does that lead after a few turns: how much of our advantage is left, and how many more messages does a member get? |
+
+### Sandbox
+
+| Key | Title | The question it answers |
+|---|---|---|
+| `B1_sandbox` | The same agents behind a store they have to use | Every other experiment hands the agent the whole table. A deployed agent searches, opens some products and checks out. How much of what our playbook adds depends on how far the agent looks, and does the engine still give the same answer when the agent goes through tools and opens everything? |
 
 ### Engine checks
 
