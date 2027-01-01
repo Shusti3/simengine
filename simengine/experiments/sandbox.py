@@ -26,6 +26,7 @@ def _lives(ctx, backend, pop, world, policy, tag):
             "much of what our playbook adds depends on how far the agent looks, and does the engine still "
             "give the same answer when the agent goes through tools and opens everything?", "sandbox")
 def b1_sandbox(ctx) -> Outcome:
+    """B1: the same lives with the agent behind a store and an inbox, by how far it looks."""
     from ..actors.seller import Silent
     world = ctx.world("today_gemini")
     pop = ctx.population()

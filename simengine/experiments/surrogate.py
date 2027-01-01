@@ -34,6 +34,7 @@ def _lifts(ctx, pop, world, policy, backend):
             "decision. Can a small model trained on its recorded answers stand in for it, and can many "
             "cheap runs plus a few real ones give a number with an interval that still holds?", "learning")
 def s1_surrogate(ctx) -> Outcome:
+    """S1: train a student on a recorded teacher and correct its estimate with a few teacher lives."""
     world = ctx.world("today_gemini")
     policy = load_playbook("club_proactive_v1")
     pop = ctx.population()

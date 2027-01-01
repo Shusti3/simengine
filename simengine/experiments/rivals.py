@@ -44,6 +44,7 @@ def _mix(names, x) -> str:
             "members too, and where does the game settle: does everyone end up writing, and does the agent "
             "mute everyone?", "rivals")
 def g1_rivals(ctx) -> Outcome:
+    """G1: every pair of (our strategy, the rival's strategy) on the same members, and where the game settles."""
     world = ctx.world("today_gemini")
     pop = ctx.population()
     n = len(pop)
@@ -193,6 +194,7 @@ def g1_rivals(ctx) -> Outcome:
             "ours, and we then look for ours against theirs, where does that lead after a few turns: how much "
             "of our advantage is left, and how many more messages does a member get?", "rivals")
 def g2_arms_race(ctx) -> Outcome:
+    """G2: both sides search in turns for a better playbook against the other's current one."""
     world = ctx.world("today_gemini")
     pop = ctx.population()
     pop = pop[:min(len(pop), 300)]

@@ -20,12 +20,14 @@ GAPS = (-800, -500, -300, -150, 0, 150, 300, 500, 800)       # ours minus the ri
 
 
 def brief(price: str = "medium", caution: str = "medium", flexible: bool = True) -> dict:
+    """What the owner told the agent about themselves, as the agent sees it."""
     return {"price_sensitivity": price, "caution_about_returns": caution, "any_variant_is_fine": flexible}
 
 
 def candidate(seller: str, name: str, price: int, *, known: str = "known", rating: int = 45,
               reviews: int = 1500, terms: dict | None = None, offer: dict | None = None,
               memory: dict | None = None, badge: str = "", **extra) -> dict:
+    """One seller's line in a pick: its public facts, its terms, an optional offer, what the agent remembers."""
     t = dict(TERMS, **(terms or {}))
     facts = {"rating": rating, "reviews": reviews, "return_days": t["return_days"],
              "delivery_days": t["delivery_days"]}
@@ -50,6 +52,7 @@ def offer_obs(spec: dict, brand, price_shift: int = 0) -> dict:
 def pick(cands, *, category: str, hid: int, persona: str, seed: int, ref: int | None = None,
          owner_brief: dict | None = None, check_first: str | None = None, may_buy_alone: bool = False,
          days_left: int = 3, sample: str = "s0", sponsored_first: bool = False) -> Decision:
+    """A one-decision situation: the candidates in the order given, the owner's brief and the need."""
     cat = CATEGORIES[category]
     ref = ref or cat.list_price
     cands = [dict(c) for c in cands]

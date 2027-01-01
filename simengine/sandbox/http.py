@@ -30,6 +30,7 @@ from .world import SHAPED_AFTER, Session
 
 
 def profile(session: Session) -> dict:
+    """The store's profile document, served at `/.well-known/ucp`. It says plainly that this is a sandbox."""
     caps = ["dev.ucp.shopping.catalog", "dev.ucp.shopping.checkout"] if session.kind != "gatekeep" else []
     return {"ucp": {"version": SHAPED_AFTER["ucp"], "services": {"dev.ucp.shopping": {"transport": "rest"}},
                     "capabilities": [{"name": c} for c in caps]},

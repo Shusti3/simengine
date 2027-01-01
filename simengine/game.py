@@ -58,11 +58,13 @@ class Cell:
 
     @property
     def n(self) -> int:
+        """Members in this cell."""
         return len(self.ours)
 
 
 @dataclass
 class Game:
+    """Every pair of (our strategy, the rival side's strategy), run on the same members."""
     rows: list                   # names of our strategies
     cols: list                   # names of the rival side's strategies
     cells: dict                  # (row index, column index) -> Cell
@@ -78,6 +80,7 @@ class Game:
         return [[sum(self.cells[i, j].theirs) for j in range(len(self.cols))] for i in range(len(self.rows))]
 
     def per_member(self, i: int, j: int) -> tuple:
+        """Mean profit per member in cell (i, j): (ours, the rival side's)."""
         c = self.cells[i, j]
         return sum(c.ours) / c.n, sum(c.theirs) / c.n
 
@@ -293,6 +296,7 @@ class _StepsOnly:
 
 @dataclass
 class Step:
+    """The state of an arms race after one move, measured on members no search saw."""
     round: int
     mover: str                   # "start" | "rival" | "ours"
     ours: dict                   # our playbook after this step (plain data; {} is silence)
@@ -307,6 +311,7 @@ class Step:
 
 @dataclass
 class Race:
+    """An arms race: its steps in order, and whether the last round changed neither playbook."""
     steps: list
     decisions: int = 0
     settled: bool = False        # the last round changed neither playbook

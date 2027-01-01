@@ -45,12 +45,14 @@ CURRENCY = "USD"
 
 @dataclass(frozen=True)
 class Tool:
+    """One tool an agent may call: its name, what it does, its arguments, and whether it ends the turn."""
     name: str
     description: str
     params: dict                 # JSON schema of the arguments
     ends: bool = False           # a successful call ends the session
 
     def schema(self) -> dict:
+        """The JSON schema of the arguments, with the required ones listed."""
         return {"type": "object", "properties": self.params,
                 "required": [k for k, v in self.params.items() if not v.get("optional")],
                 "additionalProperties": False}
@@ -131,6 +133,10 @@ def _money(amount: int) -> dict:
 
 # ---- the engine's observation <-> the store's documents. Each direction mirrors the other exactly. ----
 def product_doc(cand: dict, title: str) -> dict:
+    """A product page, built from one candidate of the engine's observation.
+
+    `candidate_of` is its exact inverse. The sandbox changes nothing only because the two mirror each other.
+    """
     offers = []
     for off in cand.get("offers", []):
         o = {k: v for k, v in off.items() if k not in ("offer", "cells")}
@@ -151,6 +157,7 @@ def product_doc(cand: dict, title: str) -> dict:
 
 
 def candidate_of(doc: dict) -> dict:
+    """The engine's candidate, rebuilt from a product page. The exact inverse of `product_doc`."""
     offers = []
     for o in doc["offers"]:
         off = {k: v for k, v in o.items() if k not in ("id", "options")}
@@ -196,12 +203,14 @@ class Session:
 
     @property
     def tools(self) -> tuple:
+        """The tools this session offers, by the kind of decision."""
         if self.kind == "gatekeep":
             return INBOX
         return BROWSE + (TALK if self.kind == "talk" else BUY)
 
     @property
     def done(self) -> bool:
+        """Whether a call has ended the turn."""
         return self.move is not None
 
     # ---- what the agent has seen so far, in the engine's own vocabulary ---------------------------
@@ -218,6 +227,11 @@ class Session:
 
     # ---- calls -----------------------------------------------------------------------------------
     def call(self, name: str, args: dict | None = None) -> dict:
+        """Run one tool call and return its result as plain data. Never raises.
+
+        An unknown tool, a bad argument or a call after the turn ended returns an error document, as a real
+        service would. Every call is added to the trace.
+        """
         args = args if isinstance(args, dict) else {}
         tool = next((t for t in self.tools if t.name == name), None)
         if self.done:
@@ -396,6 +410,7 @@ class Session:
         return self.move if self.move is not None else fallback(self.kind, self.d.obs, why)
 
     def bought_unopened(self) -> bool:
+        """Whether the turn ended on a product whose page was never opened. Must never happen."""
         return (self.move is not None and self.move.action in ("choose", "hold", "ask_owner")
                 and self.move.target not in self.opened)
 

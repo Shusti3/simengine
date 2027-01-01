@@ -20,16 +20,22 @@ from ..rng import draw_ppm
 
 
 class CLogit:
+    """A conditional logit: one weight per feature, a choice among alternatives by softmax of their scores.
+
+    An alternative is a dict of feature name to value. Small, readable, and fitted with a seeded Adagrad.
+    """
     def __init__(self, l2: float = 1e-4):
         self.l2 = l2
         self.w = {}                     # feature name -> weight
 
     # ---- scoring -------------------------------------------------------------------------------
     def scores(self, alts) -> list:
+        """The linear score of each alternative."""
         w = self.w
         return [sum(w.get(f, 0.0) * v for f, v in a.items()) for a in alts]
 
     def probs(self, alts) -> list:
+        """The chance of each alternative: softmax of the scores."""
         s = self.scores(alts)
         top = max(s)
         e = [math.exp(x - top) for x in s]

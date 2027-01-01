@@ -5,14 +5,14 @@ For every person and every coding agent. Read this before you change anything.
 ## What this repository is
 
 A simulation and inference engine for proactive commerce and marketing between brands and buyers' AI shopping
-agents. `README.md` has the layout. `docs/DESIGN.md` says how it works. `docs/BUILD-STATUS.md` says what is
-built and what is not.
+agents. `README.md` has the layout. `docs/SPEC.md` says exactly what is built and where each part is in the
+code. `docs/DESIGN.md` says why it is built this way. `docs/BUILD-STATUS.md` says what is built and what is not.
 
 ## The commands
 
 | Command | Use it |
 |---|---|
-| `python -m unittest discover -s tests -t .` | Every test, about one minute |
+| `python -m unittest discover -s tests -t .` | Every test, about three minutes |
 | `python -m simengine run all --n 150 --strict --quiet --out out` | Every experiment with its checks, small |
 | `python -m simengine docs` | After a change to dials, worlds, playbooks or experiments: rewrites `docs/REFERENCE.md` |
 
@@ -46,4 +46,10 @@ built and what is not.
   file where today's platforms differ, the code that reads it, an experiment or a check that moves it, and
   `python -m simengine docs`.
 - A new experiment states its question in plain words, returns at least one table, and carries checks.
+- A new kind of agent is a backend (`decide(list of Decision) -> list of Move`). It comes with a test that it
+  changes nothing when it adds nothing: the stand-in, the sandbox with every product opened and a rival with a
+  silent policy each reproduce the plain run exactly.
+- A playbook from any source (a file, a search, a language model) goes through `validate` in
+  `simengine/evolve/genome.py` before it runs. Do not loosen the fence to make a search score higher.
+- A part that is added, moved or renamed updates its "Where" table in `docs/SPEC.md` in the same pull request.
 - Write in English, in plain words, in code, comments, commits and documents.

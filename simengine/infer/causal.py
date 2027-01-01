@@ -74,6 +74,7 @@ def _rule_text(rule, yes: bool) -> str:
 
 @dataclass
 class Leaf:
+    """A group of members at the end of a tree. Its effect is estimated on the half that did not choose the splits."""
     path: tuple                 # the rules from the root, as text
     n: int                      # members of the estimating half in this leaf
     effect: float
@@ -84,11 +85,13 @@ class Leaf:
 
     @property
     def rule(self) -> str:
+        """The leaf's rules from the root as one sentence ("everyone" for a tree with no split)."""
         return " and ".join(self.path) if self.path else "everyone"
 
 
 @dataclass
 class Tree:
+    """A binary tree over member attributes. A node holds either a rule with two branches or a leaf."""
     rule: tuple | None = None
     yes: "Tree | None" = None
     no: "Tree | None" = None
@@ -96,17 +99,20 @@ class Tree:
     attrs: tuple = field(default_factory=tuple)
 
     def find(self, row) -> Leaf:
+        """The leaf a member's row falls into."""
         node = self
         while node.leaf is None:
             node = node.yes if _goes_yes(row, node.rule) else node.no
         return node.leaf
 
     def leaves(self) -> list:
+        """All leaves, left to right."""
         if self.leaf is not None:
             return [self.leaf]
         return self.yes.leaves() + self.no.leaves()
 
     def depth(self) -> int:
+        """Number of rules on the longest path from the root."""
         return 0 if self.leaf is not None else 1 + max(self.yes.depth(), self.no.depth())
 
 

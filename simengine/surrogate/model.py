@@ -33,16 +33,20 @@ class Tape:
 
     @property
     def name(self):
+        """The name of the backend being recorded."""
         return self.backend.name
 
     @property
     def evidence(self):
+        """The evidence level of the backend being recorded."""
         return self.backend.evidence
 
     def describe(self):
+        """The recorded backend's own description."""
         return self.backend.describe()
 
     def decide(self, decisions):
+        """Pass the decisions through and keep every (decision, move) pair."""
         decisions = list(decisions)
         moves = self.backend.decide(decisions)
         self.pairs.extend(zip(decisions, moves))
@@ -55,6 +59,11 @@ def _median(xs, default):
 
 
 class Surrogate:
+    """A cheap student of a recorded agent: one conditional logit per agent and kind of decision.
+
+    Train with `fit`, check with `fidelity`, use through `SurrogateBackend`. A number produced by a
+    student alone is not evidence; see `simengine/infer/ppi.py` for the correction.
+    """
     def __init__(self):
         self.models = {}          # (agent, kind) -> CLogit
         self.vocab = {}           # agent -> the kinds of gatekeep answer seen in training
@@ -71,6 +80,7 @@ class Surrogate:
         return talk_alternatives(d.obs)
 
     def knows(self, d) -> bool:
+        """Whether the student was trained for this agent and this kind of decision."""
         return (d.persona, d.kind) in self.models
 
     # ---- training -------------------------------------------------------------------------------
@@ -131,6 +141,7 @@ class Surrogate:
         return self._finish(d, moves[draw_weighted(d.seed, weights, "surrogate", *d.key())])
 
     def confidence(self, d) -> float:
+        """The chance the student gives to its own most likely answer."""
         return max(self.probs(d)[0])
 
     # ---- how good is the student -------------------------------------------------------------------
@@ -176,6 +187,7 @@ class Surrogate:
 
     # ---- files ------------------------------------------------------------------------------------
     def to_dict(self) -> dict:
+        """Plain data for the JSON file (format `simengine-surrogate-1`)."""
         return {"format": "simengine-surrogate-1",
                 "models": [{"agent": a, "kind": k, "trained_on": self.trained_on.get((a, k), 0),
                             "weights": dict(sorted(m.w.items()))} for (a, k), m in sorted(self.models.items())],
@@ -184,6 +196,7 @@ class Surrogate:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Surrogate":
+        """Rebuild from `to_dict` data. Raises ValueError on another format."""
         if data.get("format") != "simengine-surrogate-1":
             raise ValueError("not a surrogate file")
         s = cls()
@@ -198,15 +211,18 @@ class Surrogate:
         return s
 
     def save(self, path: str) -> None:
+        """Write the student to `path` as JSON."""
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(self.to_dict(), fh, indent=1, sort_keys=True)
 
     @classmethod
     def load(cls, path: str) -> "Surrogate":
+        """Read a student file written by `save`."""
         with open(path, encoding="utf-8") as fh:
             return cls.from_dict(json.load(fh))
 
     def agents(self) -> tuple:
+        """The agents this student was trained on."""
         return tuple(sorted({a for a, _ in self.models}))
 
 
@@ -222,6 +238,7 @@ class SurrogateBackend:
         self.stats = {"decisions": 0, "routed": 0}
 
     def decide(self, decisions):
+        """Answer each decision from the student, or from the teacher when the student is unsure or untrained."""
         decisions = list(decisions)
         out = [None] * len(decisions)
         routed = []
@@ -242,5 +259,6 @@ class SurrogateBackend:
         return out
 
     def describe(self) -> dict:
+        """What the run record keeps about this backend: agents, routing and counters."""
         return {"backend": self.name, "evidence": self.evidence, "agents": list(self.surrogate.agents()),
                 "route_below": self.route_below, **self.stats}

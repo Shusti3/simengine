@@ -45,6 +45,7 @@ LAB_ATTRS = SELLER_ATTRS + ("price sensitivity", "caution", "agent tracks stock"
             "and how much does a short rule earn when it may use only what a seller really knows?",
             "learning")
 def m1_whom(ctx) -> Outcome:
+    """M1: an honest effect tree and a policy tree on the per-member effects the twins give."""
     pop, world = ctx.population(), ctx.world("today_gemini")
     arms = {"timed reminder": Remind(lead=5, offer=OFFER5, name="remind_5"),
             "full playbook": load_playbook("club_proactive_v1"),
@@ -129,6 +130,7 @@ def m1_whom(ctx) -> Outcome:
             "interval hold, and how many members does the brand need before the added profit shows?",
             "learning")
 def m2_holdout(ctx) -> Outcome:
+    """M2: replay a brand's random holdout test many times against the truth the twins give."""
     pop, world = ctx.population(), ctx.world("today_gemini")
     start = ctx.horizon // 3
     policy = load_playbook("club_proactive_v1")

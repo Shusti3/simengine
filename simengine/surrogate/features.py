@@ -105,6 +105,7 @@ def pick_alternatives(obs: dict):
 
 
 def gatekeep_context(obs: dict) -> dict:
+    """Features of an incoming seller message as the gatekeeper sees it: door, kind, wording, offer, crowd."""
     msg = obs["message"]
     offer = msg.get("offer") or {}
     f = {"1": 1.0, "door=" + msg["door"]: 1.0, "kind=" + msg["kind"]: 1.0,
@@ -136,6 +137,7 @@ def gatekeep_context(obs: dict) -> dict:
 
 
 def gatekeep_signature(move: Move) -> tuple:
+    """What kind of answer a gatekeep move is: its action, whether it compares or saves, and its flags."""
     return (move.action, bool(move.compare), bool(move.save_default), tuple(sorted(move.flags)))
 
 

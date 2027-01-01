@@ -39,6 +39,7 @@ from .world import calls_for, candidate_of
 
 @dataclass
 class Turn:
+    """One answer of the model: the tool calls it asks for, its text, why it stopped, and what it cost."""
     calls: list = field(default_factory=list)      # [(call id, tool name, arguments), ...]
     text: str = ""
     stop: str = "end"                              # end | tool_use | refusal | max_tokens | error:<what>
@@ -49,6 +50,7 @@ class Turn:
 
 
 class AnthropicChat:
+    """A tool conversation with Claude through the official SDK (the manual tool loop)."""
     def __init__(self, client, system: str, user: str, tools, meta=None):
         self.c = client
         self.system = system
@@ -57,6 +59,11 @@ class AnthropicChat:
         self.messages = [{"role": "user", "content": user}]
 
     def step(self) -> Turn:
+        """Send the conversation so far and return the model's next turn.
+
+        The model's whole answer is appended unchanged as the assistant turn. Tool calls are returned only
+        when the answer stopped for tool use; any other stop returns none, so nothing is run on it.
+        """
         c = self.c
         kwargs = dict(model=c.model, max_tokens=c.max_tokens, system=self.system, tools=self.tools,
                       messages=self.messages, output_config={"effort": c.effort})
@@ -79,6 +86,7 @@ class AnthropicChat:
         return Turn(calls, text, stop, t_in, t_out, cost_nano(c.model, t_in, t_out, price=c.price()), msg.model)
 
     def give(self, results) -> None:
+        """Hand back the results of the last turn's calls as `tool_result` blocks in one user turn."""
         blocks = []
         for call_id, text, is_error in results:
             block = {"type": "tool_result", "tool_use_id": call_id, "content": text}
@@ -88,10 +96,12 @@ class AnthropicChat:
         self.messages.append({"role": "user", "content": blocks})
 
     def say(self, text: str) -> None:
+        """Add a plain user note from the harness (used to nudge a model that stopped without deciding)."""
         self.messages.append({"role": "user", "content": text})
 
 
 class OpenAIChat:
+    """A tool conversation with an OpenAI-style `/chat/completions` service (function calling)."""
     def __init__(self, client, system: str, user: str, tools, meta=None):
         self.c = client
         self.tools = [{"type": "function", "function": {"name": t.name, "description": t.description,
@@ -99,6 +109,7 @@ class OpenAIChat:
         self.messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
     def step(self) -> Turn:
+        """Send the conversation so far and return the model's next turn, with its calls parsed."""
         c = self.c
         body = {"model": c.model, c.token_field: c.max_tokens, "messages": self.messages, "tools": self.tools}
         data, err = c.post(body)
@@ -131,10 +142,12 @@ class OpenAIChat:
         return Turn(calls, text, stop, t_in, t_out, cost, str(data.get("model") or c.model))
 
     def give(self, results) -> None:
+        """Hand back the results of the last turn's calls, one `tool` message per call."""
         for call_id, text, _ in results:
             self.messages.append({"role": "tool", "tool_call_id": call_id, "content": text})
 
     def say(self, text: str) -> None:
+        """Add a plain user note from the harness."""
         self.messages.append({"role": "user", "content": text})
 
 
@@ -156,6 +169,7 @@ class StandInChat:
         self.pending, self.decided, self.n = [], False, 0
 
     def step(self) -> Turn:
+        """The scripted tool user's next call: look everything up first, then decide on what it has seen."""
         if not self.queue and not self.decided:
             self.decided = True
             if self.kind == "gatekeep":
@@ -175,6 +189,7 @@ class StandInChat:
         return Turn(list(self.pending), stop="tool_use", served_by="stand-in")
 
     def give(self, results) -> None:
+        """Read a tool result and queue what follows from it (open the listed products, read the listed messages)."""
         (_, name, _), (_, text, _) = self.pending[0], results[0]
         data = json.loads(text)
         if name == "search_catalog":
@@ -189,6 +204,7 @@ class StandInChat:
             self.msg = {k: v for k, v in data["message"].items() if k != "id"}
 
     def say(self, text: str) -> None:
+        """A note from the harness. The scripted tool user needs none."""
         pass
 
 

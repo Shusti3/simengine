@@ -40,6 +40,7 @@ DISCOUNT = ((0.005, "no discount"), (0.03, "under 3%"), (0.07, "3% to 7%"), (flo
 
 @dataclass
 class Scored:
+    """One playbook after it was run: what it added against the twins, what it cost in mutes, and its score."""
     playbook: dict
     note: str
     generation: int
@@ -55,11 +56,13 @@ class Scored:
 
     @property
     def cell(self) -> tuple:
+        """The style this playbook belongs to in the archive: (how often it writes, how much discount it gives)."""
         contact = next(name for top, name in CONTACT if self.approaches <= top)
         disc = next(name for top, name in DISCOUNT if self.discount <= top)
         return contact, disc
 
     def as_parent(self) -> dict:
+        """What a proposer is shown about this playbook."""
         return {"playbook": self.playbook, "fitness": self.fitness, "gain": self.gain,
                 "approaches": self.approaches, "muted": self.muted}
 
@@ -117,6 +120,11 @@ class Arena:
         return [self._counts(r)["profit"] - self._counts(t)["profit"] for r, t in zip(self._play(data), tw)]
 
     def score(self, data: dict, note: str = "", generation: int = 0) -> Scored:
+        """Run a playbook on the arena's members and score it against their twins.
+
+        Score = added profit per member, less `mute_cost` per muted member, less a charge for purchases the
+        owner regrets beyond the household's own rate. All in minor units per member.
+        """
         tw = self.twins()
         res = self._play(data)
         n = len(res)
@@ -139,6 +147,7 @@ class Arena:
 
 @dataclass
 class SearchResult:
+    """What a search returns: the best playbook, the archive by style, and an account of every proposal."""
     best: Scored
     archive: dict                # cell -> Scored
     history: list                # (generation, best fitness so far, cells filled, playbooks scored)

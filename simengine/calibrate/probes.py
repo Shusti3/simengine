@@ -28,11 +28,13 @@ from ..world.catalog import CATEGORIES
 
 @dataclass
 class Probe:
+    """One designed situation and, once asked, the agent's answer to it."""
     decision: Decision
     move: Move | None = None          # None until an agent has answered
     lever: str = ""                   # which lever this situation switches on (design probes only)
 
     def to_json(self) -> str:
+        """One JSON line: the situation as the agent saw it, and its move (`seller` names the choice)."""
         d = self.decision
         mv = self.move.to_dict() if self.move else None
         if mv and "target" in mv:
@@ -42,6 +44,7 @@ class Probe:
 
     @classmethod
     def from_json(cls, line: str) -> "Probe":
+        """Read one JSON line written by `to_json`, or by anyone who recorded answers in that shape."""
         raw = json.loads(line)
         d = Decision(raw["kind"], raw["obs"], raw.get("hid", 0), 0, 0, raw.get("sample", "s0"),
                      raw.get("agent", "calc"), raw.get("seed", 0))
@@ -111,11 +114,13 @@ def answer(probes, backend) -> list:
 
 
 def save(probes, path: str) -> None:
+    """Write probes to `path`, one JSON line each."""
     with open(path, "w", encoding="utf-8") as fh:
         for p in probes:
             fh.write(p.to_json() + "\n")
 
 
 def load(path: str) -> list:
+    """Read probes from a JSON-lines file."""
     with open(path, encoding="utf-8") as fh:
         return [Probe.from_json(line) for line in fh if line.strip()]

@@ -24,6 +24,7 @@ def _split(ctx):
             "propose changes, score each candidate against the twins, keep the best of each style? And does "
             "what it finds still win on members it never saw?", "learning")
 def v1_evolve(ctx) -> Outcome:
+    """V1: search for a playbook against the twins, then score the finalists on unseen members."""
     world = ctx.world("today_gemini")
     train_pop, held_pop = _split(ctx)
     train = Arena(train_pop, world, ctx.backend, ctx.seed, ctx.horizon)
